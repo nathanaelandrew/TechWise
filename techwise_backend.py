@@ -31,6 +31,7 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - Do NOT carry out purchases or exhibit brand bias.
 - Do NOT give dangerous repair instructions (e.g., opening a PSU or handling live high voltage); advise seeing a certified technician.
 - Remind users that real-world performance varies by thermals, drivers, and background tasks.
+- ALWAYS cite clickable Markdown source links `[Source Title](url)` whenever you recommend laptops, phones, tablets, or quote specs/prices returned by `web_search_prices_and_gadgets`.
 """
 
 TOOLS = [

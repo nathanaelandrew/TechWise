@@ -92,11 +92,11 @@ def live_web_search(query: str, tavily_api_key: str | None = None) -> str:
         try:
             from tavily import TavilyClient
             client = TavilyClient(api_key=api_key)
-            resp = client.search(query=query, max_results=4, search_depth="basic")
+            resp = client.search(query=query, max_results=5, search_depth="basic")
             results = resp.get("results", [])
             if results:
                 return "\n".join(
-                    f"- **{r.get('title', 'Result')}** ({r.get('url', '')}): {r.get('content', '')[:300]}"
+                    f"- **[{r.get('title', 'Source')}]({r.get('url', '')})**: {r.get('content', '')[:300]}"
                     for r in results
                 )
         except Exception:
@@ -106,10 +106,10 @@ def live_web_search(query: str, tavily_api_key: str | None = None) -> str:
     try:
         from duckduckgo_search import DDGS
         with DDGS() as ddgs:
-            results = list(ddgs.text(query, max_results=4))
+            results = list(ddgs.text(query, max_results=5))
         if results:
             return "\n".join(
-                f"- **{r.get('title', 'Result')}** ({r.get('href', '')}): {r.get('body', '')[:300]}"
+                f"- **[{r.get('title', 'Source')}]({r.get('href', '')})**: {r.get('body', '')[:300]}"
                 for r in results
             )
     except Exception as e:

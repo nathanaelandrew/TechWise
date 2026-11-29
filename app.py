@@ -137,6 +137,30 @@ def render_build(build: dict) -> None:
 <div class="tw-surf" style="padding:16px"><b style="font-size:13px">Compatibility check</b><div style="margin-top:8px">{checks}</div></div>
 <div class="tw-surf" style="padding:16px"><b style="font-size:13px">Upgrade path</b><div style="margin-top:8px">{ups}</div></div>
 </div>""")
+    if sources := build.get("sources"):
+        src_rows = "".join(
+            f'<div class="tw-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'
+            f'<div><span class="tw-k" style="margin-right:8px">{s["key"]}</span>'
+            f'<span style="color:#EDEDEF">{s["name"]}</span></div>'
+            f'<div style="display:flex;gap:6px;flex-wrap:wrap">'
+            f'<a href="{s["bermor"]}" target="_blank" rel="noopener noreferrer" '
+            f'style="font-size:11px;color:{ui.ACCENT};text-decoration:none;background:#1E1E23;'
+            f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">Bermor ↗</a>'
+            f'<a href="{s["dynaquest"]}" target="_blank" rel="noopener noreferrer" '
+            f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
+            f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">DynaQuest ↗</a>'
+            f'<a href="{s["datablitz"]}" target="_blank" rel="noopener noreferrer" '
+            f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
+            f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">DataBlitz ↗</a>'
+            f'</div></div>'
+            for s in sources
+        )
+        html(f"""
+<div class="tw-surf" style="padding:16px;margin-top:12px">
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+<b style="font-size:13px">Sources &amp; live price check</b>
+<span style="font-size:11px;color:#8B8B94">Specs cross-referenced via TechPowerUp · PH pricing via local retailers</span>
+</div>{src_rows}</div>""")
     has_periph = any(p[0] in ("MON", "GEAR") for p in build["parts"])
     st.write("Want me to adjust any component or tweak the budget?" if has_periph
              else "Want me to add a monitor and peripherals, or tweak the budget?")
@@ -285,14 +309,21 @@ def empty_state() -> None:
         budget = ss.get("qs_budget", 40000)
         top_r.markdown(f'<div style="text-align:right" class="tw-budget">₱{budget:,}</div>', unsafe_allow_html=True)
         st.slider("Budget", 20000, 150000, 40000, 5000, key="qs_budget", format="₱%d")
-        use = st.pills("Mostly for", ["Gaming", "Programming", "Video editing", "School & office"], default="Gaming", key="qs_use")
+        use = st.pills(
+            "Mostly for (pick one or more)",
+            ["Gaming", "Programming", "Video editing", "School & office"],
+            default=["Gaming"],
+            selection_mode="multi",
+            key="qs_uses",
+        )
         res = st.segmented_control("Target resolution", ["1080p", "1440p", "4K"], default="1080p", key="qs_res")
         inc_periph = st.toggle("Include monitor & peripherals in budget", value=False, key="qs_periph")
         if st.button("Generate my build →", type="primary", use_container_width=True):
             ss.chat_id = None
             ss.messages = []
+            use_txt = " & ".join(use) if use else "general use"
             periph_txt = " including a monitor and peripherals" if inc_periph else ""
-            ss.pending_prompt = (f"Build me a PC for {use or 'general use'} at {res or '1080p'} "
+            ss.pending_prompt = (f"Build me a PC for {use_txt} at {res or '1080p'} "
                                  f"with a budget of ₱{ss.qs_budget:,}{periph_txt}.")
             st.rerun()
 

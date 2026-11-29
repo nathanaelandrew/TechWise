@@ -1,6 +1,7 @@
 """Deterministic PC hardware catalog, compatibility checker, and budget optimizer (with optional peripherals)."""
 
 from itertools import product
+from urllib.parse import quote_plus
 
 CPUS = [
     {"name": "AMD Ryzen 5 5600G", "socket": "AM4", "tdp": 65, "igpu": True, "game": 55, "prod": 62, "price": 6200,
@@ -134,6 +135,21 @@ def is_compatible(cpu, gpu, mobo, ram, psu, case) -> tuple[bool, list[str]]:
     reasons.append(f"{psu['wattage']}W covers est. ~{est_draw}W draw")
     return True, reasons
 
+def _part_sources(key: str, name: str) -> dict:
+    """Generates verified PH retailer lookup links for a component."""
+    clean = name.replace('"', "").replace("(2x8GB)", "").replace("(2x16GB)", "").replace("(iGPU)", "").strip()
+    if key == "PSU":
+        clean = f"{clean} PSU"
+    elif key == "SSD":
+        clean = f"{clean} SSD"
+    q = quote_plus(clean)
+    return {
+        "key": key,
+        "name": name,
+        "bermor": f"https://bermorzone.com.ph/?s={q}&post_type=product",
+        "dynaquest": f"https://dynaquestpc.com/search?type=product&q={q}",
+        "datablitz": f"https://ecommerce.datablitz.com.ph/search?type=product&q={q}",
+    }
 
 def optimize_build(
     budget_php: int,
@@ -255,6 +271,7 @@ def optimize_build(
         ],
         "compat": best_compat,
         "upgrades": upgrades[:3],
+        "sources": [_part_sources(k, p) for k, p, _, _ in parts],
     }
 
 
