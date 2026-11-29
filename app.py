@@ -384,7 +384,10 @@ def chat() -> None:
 
 
 # router
+page_slot = st.empty()
 if ss.page == "landing":
-    landing()
+    with page_slot.container():
+        landing()
 else:
+    page_slot.empty()
     chat()
