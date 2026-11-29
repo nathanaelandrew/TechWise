@@ -1,5 +1,5 @@
 """TechWise LLM Agent connecting system prompt, RAG, Search API, Deterministic Builder, and Offline Fallback.
-Uses ONLY free-tier models (Gemini Flash / Flash-Lite / Neon / Hydrogen and Groq Llama).
+Uses ONLY free-tier models (Groq and Gemini Flash / Flash-Lite / Neon / Hydrogen).
 """
 
 import json
@@ -7,7 +7,7 @@ import os
 import re
 import requests
 import streamlit as st
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 
 import hardware_db as hw
 import rag_engine as rag
@@ -100,6 +100,7 @@ TOOLS = [
 ]
 
 _DEAD_MODELS: set[str] = set()
+_DEAD_GROQ_MODELS: set[str] = set()
 
 
 def _clean_err(err: Exception | str) -> str:
@@ -200,7 +201,6 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
         rag_tips = rag.query_rag(user_text, n_results=2)
         return {"content": f"**Compatibility & Upgrade Check:**\n{compat_out}\n\n**Hardware Guidelines:**\n{rag_tips}{note}"}
 
-    # For phones, laptops, peripherals, and general product queries: fetch live web/store results + RAG advice
     tavily_key = _get_secret("TAVILY_API_KEY")
     web_hits = rag.live_web_search(f"{user_text} Philippines price specs", tavily_api_key=tavily_key)
     rag_tips = rag.query_rag(user_text, n_results=2)
@@ -241,7 +241,7 @@ def _fetch_free_gemini_models(api_key: str) -> list[str]:
 def _get_gemini_candidates(api_key: str) -> list[str]:
     """Returns real, free-tier Gemini models in priority order."""
     discovered = _fetch_free_gemini_models(api_key)
-    preferred = ["gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-4-hydrogen"]
+    preferred = ["gemini-3.8-flash", "gemini-4-neon", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-4-hydrogen"]
 
     ordered = []
     cached = st.session_state.get("_gemini_model")
@@ -306,7 +306,7 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
         payload = {
             "systemInstruction": {"parts": [{"text": system_text}]},
             "contents": contents,
-            "generationConfig": {"temperature": 0.3},
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 4096},
         }
         if step < 4:
             payload["tools"] = [{"functionDeclarations": func_decls}]
@@ -341,25 +341,71 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
     return {"content": "I ran into too many lookup steps. Could you rephrase your question?", "build": generated_build}
 
 
-def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: str | None) -> dict:
-    """Runs tool-calling loop using Groq's free tier."""
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_groq_models(api_key: str) -> list[str]:
+    """Fetches and ranks active chat models available on this Groq API key (cached 1 hour)."""
     client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
+    skip_words = ("whisper", "guard", "tts", "orpheus", "playai", "distil", "compound")
+    discovered = [
+        m.id for m in client.models.list()
+        if not any(w in m.id.lower() for w in skip_words)
+    ]
+    preferred = [
+        "llama-3.3-70b-versatile",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+        "qwen/qwen3-32b",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "llama-3.1-8b-instant",
+    ]
+    ordered = [m for m in preferred if m in discovered]
+    for m in discovered:
+        if m not in ordered:
+            ordered.append(m)
+    return ordered or preferred
+
+
+def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: str | None) -> dict:
+    """Runs tool-calling loop using Groq's free tier with automatic model discovery & fallback."""
+    client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
+    discovered = _fetch_groq_models(api_key)
+    cached = st.session_state.get("_groq_model")
+    candidates = ([cached] if cached and cached in discovered else []) + [m for m in discovered if m != cached]
+    candidates = [m for m in candidates if m not in _DEAD_GROQ_MODELS]
+
     convo = [{"role": "system", "content": system_text}] + messages
     generated_build = None
 
     for step in range(5):
-        kwargs = {
-            "model": "llama-3.3-70b-versatile",
-            "messages": convo,
-            "temperature": 0.3,
-        }
-        if step < 4:
-            kwargs["tools"] = TOOLS
-            kwargs["tool_choice"] = "auto"
+        response = None
+        last_err = None
+        for model in candidates[:6]:
+            kwargs = {"model": model, "messages": convo, "temperature": 0.3}
+            if step < 4:
+                kwargs["tools"] = TOOLS
+                kwargs["tool_choice"] = "auto"
+            try:
+                response = client.chat.completions.create(**kwargs)
+                st.session_state["_groq_model"] = model
+                candidates = [model] + [c for c in candidates if c != model]
+                break
+            except APIStatusError as e:
+                if st.session_state.get("_groq_model") == model:
+                    st.session_state.pop("_groq_model", None)
+                if e.status_code == 404:
+                    _DEAD_GROQ_MODELS.add(model)
+                    last_err = e
+                    continue
+                if e.status_code in (400, 429, 500, 503):
+                    last_err = e
+                    continue
+                raise
 
-        response = client.chat.completions.create(**kwargs)
+        if response is None:
+            raise last_err or RuntimeError("No working Groq model found.")
+
         msg = response.choices[0].message
-
         if not msg.tool_calls:
             return {"content": msg.content or "How can I help with your tech setup?", "build": generated_build}
 
