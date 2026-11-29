@@ -86,7 +86,7 @@ def _check_bermor(q: str, key: str, tokens: list[str], baseline: int) -> dict | 
         r = requests.get(
             f"https://bermorzone.com.ph/wp-json/wc/store/v1/products?search={quote_plus(q)}&per_page=6",
             headers=_HEADERS,
-            timeout=4,
+            timeout=2.5,
         )
         if not r.ok:
             return None
@@ -110,7 +110,7 @@ def _check_shopify(store: str, base_url: str, q: str, key: str, tokens: list[str
         r = requests.get(
             f"{base_url}/search/suggest.json?q={quote_plus(q)}&resources[type]=product&resources[limit]=6",
             headers=_HEADERS,
-            timeout=4,
+            timeout=2.5,
         )
         if not r.ok:
             return None
@@ -174,7 +174,7 @@ def search_any_products(query: str, limit: int = 5) -> list[dict]:
             r = requests.get(
                 f"https://bermorzone.com.ph/wp-json/wc/store/v1/products?search={q}&per_page={limit}",
                 headers=_HEADERS,
-                timeout=4,
+                timeout=2.5,
             )
             if not r.ok:
                 return []
@@ -195,7 +195,7 @@ def search_any_products(query: str, limit: int = 5) -> list[dict]:
             r = requests.get(
                 f"{base}/search/suggest.json?q={q}&resources[type]=product&resources[limit]={limit}",
                 headers=_HEADERS,
-                timeout=4,
+                timeout=2.5,
             )
             if not r.ok:
                 return []

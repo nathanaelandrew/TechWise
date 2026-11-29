@@ -1,9 +1,10 @@
-"""Hybrid RAG engine: ChromaDB vector store + Tavily/DuckDuckGo live web search."""
+"""Hybrid RAG engine: ChromaDB vector store + parallel cached PH Store / Tavily / DuckDuckGo search."""
 
+from concurrent.futures import ThreadPoolExecutor
 import os
+import time
 import chromadb
 
-# Curated hardware buying guides & beginner explanations indexed in ChromaDB
 KNOWLEDGE_DOCS = [
     {
         "id": "ram_programming_vs_gaming",
@@ -54,9 +55,24 @@ KNOWLEDGE_DOCS = [
                  "Ryzen 5 / Core i5 (12th gen+ or Ryzen 5000/7000+), 16GB RAM (or 8GB with an empty upgradable SO-DIMM slot), "
                  "512GB NVMe SSD, and an IPS FHD display. Avoid 4GB RAM or eMMC storage laptops.")
     },
+    {
+        "id": "gaming_phones_ultra",
+        "text": ("For demanding mobile games at Ultra/Max graphics (Genshin Impact, CODM, Mobile Legends): "
+                 "prioritize a flagship-grade chipset (Snapdragon 8 Gen 2 / 8 Gen 3 / 8s Gen 3 or MediaTek Dimensity 8300-Ultra / 9300), "
+                 "12GB+ RAM, UFS 3.1 or UFS 4.0 storage, a 120Hz AMOLED display, and strong vapor chamber cooling. "
+                 "Value gaming phones in the Philippines include POCO X6 Pro, POCO F6 / F6 Pro, iQOO Neo series, and ROG Phone.")
+    },
+    {
+        "id": "gaming_peripherals_ph",
+        "text": ("When choosing budget wireless gaming mice and mechanical keyboards in the Philippines (e.g. Attack Shark, "
+                 "VXE/ATK, Aula, Royal Kludge, Logitech): look for PAW3395 or PAW3311 optical sensors, lightweight shells (~50–65g), "
+                 "tri-mode connectivity (2.4GHz dongle + Bluetooth + wired), and hot-swappable mechanical switches.")
+    },
 ]
 
 _collection = None
+_SEARCH_CACHE: dict[str, tuple[float, str]] = {}
+_SEARCH_TTL = 1800  # 30 minutes
 
 
 def _get_collection():
@@ -64,8 +80,8 @@ def _get_collection():
     if _collection is None:
         client = chromadb.PersistentClient(path="./chroma_db")
         _collection = client.get_or_create_collection(name="techwise_guides")
-        if _collection.count() == 0:
-            _collection.add(
+        if _collection.count() != len(KNOWLEDGE_DOCS):
+            _collection.upsert(
                 ids=[d["id"] for d in KNOWLEDGE_DOCS],
                 documents=[d["text"] for d in KNOWLEDGE_DOCS],
             )
@@ -84,45 +100,55 @@ def query_rag(query: str, n_results: int = 3) -> str:
 
 
 def live_web_search(query: str, tavily_api_key: str | None = None) -> str:
-    """Searches PH tech stores directly + Tavily/DuckDuckGo for live products, gadgets, and prices."""
-    sections = []
+    """Runs PH store lookup and Tavily/DuckDuckGo in parallel with a 30-minute cache."""
+    cache_key = query.strip().lower()
+    now = time.time()
+    if cache_key in _SEARCH_CACHE:
+        ts, cached = _SEARCH_CACHE[cache_key]
+        if now - ts < _SEARCH_TTL:
+            return cached
 
-    # 1. Direct PH store catalog check (Bermor, DynaQuest, DataBlitz)
-    try:
-        import price_fetcher as pf
-        store_hits = pf.search_any_products(query, limit=4)
-        if store_hits:
-            lines = [f"- **[{h['title']}]({h['url']})** — ₱{h['price']:,} ({h['store']})" for h in store_hits]
-            sections.append("**Live PH Store Listings:**\n" + "\n".join(lines))
-    except Exception:
-        pass
-
-    # 2. Tavily API (if key configured)
     api_key = tavily_api_key or os.getenv("TAVILY_API_KEY")
-    if api_key:
+
+    def _ph_stores() -> str | None:
         try:
-            from tavily import TavilyClient
-            client = TavilyClient(api_key=api_key)
-            resp = client.search(query=query, max_results=4, search_depth="basic")
-            results = resp.get("results", [])
-            if results:
-                lines = [f"- **[{r.get('title', 'Source')}]({r.get('url', '')})**: {r.get('content', '')[:280]}" for r in results]
-                sections.append("**Web Results:**\n" + "\n".join(lines))
+            import price_fetcher as pf
+            hits = pf.search_any_products(query, limit=4)
+            if hits:
+                lines = [f"- **[{h['title']}]({h['url']})** — ₱{h['price']:,} ({h['store']})" for h in hits]
+                return "**Live PH Store Listings:**\n" + "\n".join(lines)
         except Exception:
             pass
+        return None
 
-    # 3. Fallback: DuckDuckGo if no web results yet
-    if len(sections) < 2:
+    def _web_search() -> str | None:
+        if api_key:
+            try:
+                from tavily import TavilyClient
+                client = TavilyClient(api_key=api_key)
+                resp = client.search(query=query, max_results=4, search_depth="basic")
+                results = resp.get("results", [])
+                if results:
+                    lines = [f"- **[{r.get('title', 'Source')}]({r.get('url', '')})**: {r.get('content', '')[:250]}" for r in results]
+                    return "**Web Results:**\n" + "\n".join(lines)
+            except Exception:
+                pass
         try:
             from duckduckgo_search import DDGS
             with DDGS() as ddgs:
                 results = list(ddgs.text(query, max_results=4))
             if results:
-                lines = [f"- **[{r.get('title', 'Source')}]({r.get('href', '')})**: {r.get('body', '')[:280]}" for r in results]
-                sections.append("**Web Results:**\n" + "\n".join(lines))
+                lines = [f"- **[{r.get('title', 'Source')}]({r.get('href', '')})**: {r.get('body', '')[:250]}" for r in results]
+                return "**Web Results:**\n" + "\n".join(lines)
         except Exception:
             pass
+        return None
 
-    if sections:
-        return "\n\n".join(sections)
-    return "No live search results found. Clarify that prices are estimates and may vary by store."
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_store = pool.submit(_ph_stores)
+        f_web = pool.submit(_web_search)
+        sections = [s for s in (f_store.result(), f_web.result()) if s]
+
+    out = "\n\n".join(sections) if sections else "No live search results found. Clarify that prices are estimates and may vary by store."
+    _SEARCH_CACHE[cache_key] = (now, out)
+    return out

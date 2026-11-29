@@ -17,6 +17,7 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 1. Core Persona & Tone:
 - Tone: Friendly, patient, objective, and encouraging.
 - Communication Style: Clear and educational. Avoid gatekeeping or unnecessary technical elitism.
+- Keep answers concise, scannable, and bullet-focused so users get fast, clear guidance without walls of text.
 
 2. Capabilities & Tools (ALWAYS use your tools when relevant):
 - `build_pc_within_budget`: Call this whenever the user asks for a desktop PC build or setup for a budget, OR when they ask to add a monitor/peripherals to a build. Set `include_peripherals=True` whenever they want a monitor, keyboard, mouse, headset, or full setup included in the budget. When you call this tool, the app automatically renders an interactive parts table, budget breakdown, compatibility check, and upgrade path below your message—so keep your text response as a helpful, concise explanation and DO NOT repeat a giant Markdown table in text!
@@ -153,23 +154,23 @@ def _extract_budget(text: str) -> int | None:
 
 
 def _local_smart_fallback(messages: list[dict], category: str | None = None, reason: str = "") -> dict:
-    """Handles user prompts locally via Deterministic Builder + ChromaDB RAG if cloud AI fails."""
+    """Handles user prompts locally via Deterministic Builder + ChromaDB RAG + Live Web Search if cloud AI fails."""
     user_text = messages[-1]["content"]
     low = user_text.lower()
     budget = _extract_budget(user_text)
-    note = f"\n\n*(Local fallback active — reason: `{reason[:140]}`)*" if reason else ""
+    note = f"\n\n*(Cloud AI busy — answered via local engine & live search. Details: `{reason[:120]}`)*" if reason else ""
 
     wants_periph = any(k in low for k in ("monitor", "peripheral", "keyboard", "mouse", "headset", "full set", "complete set"))
-    if budget is None and wants_periph:
+    if budget is None and wants_periph and not any(k in low for k in ("phone", "laptop", "tablet")):
         for m in reversed(messages[:-1]):
             if m["role"] == "user":
                 if prev_b := _extract_budget(m["content"]):
                     budget = prev_b
                     break
 
-    wants_pc = any(k in low for k in ("pc", "build", "desktop", "rig", "system unit", "setup")) or wants_periph
-    not_pc = any(k in low for k in ("laptop", "phone", "smartphone", "tablet", "ipad", "fps", "valo"))
-    if (wants_pc or budget) and not not_pc:
+    wants_pc = any(k in low for k in ("pc", "build", "desktop", "rig", "system unit"))
+    not_pc = any(k in low for k in ("laptop", "phone", "smartphone", "tablet", "ipad", "fps", "valo", "genshin", "codm", "mlbb"))
+    if (wants_pc or (budget and not not_pc)) and not not_pc:
         use_parts = []
         if any(k in low for k in ("gam", "fps", "esport")):
             use_parts.append("Gaming")
@@ -199,8 +200,11 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
         rag_tips = rag.query_rag(user_text, n_results=2)
         return {"content": f"**Compatibility & Upgrade Check:**\n{compat_out}\n\n**Hardware Guidelines:**\n{rag_tips}{note}"}
 
-    rag_tips = rag.query_rag(user_text, n_results=3)
-    return {"content": f"Here is what I found from TechWise's hardware knowledge base:\n\n{rag_tips}{note}"}
+    # For phones, laptops, peripherals, and general product queries: fetch live web/store results + RAG advice
+    tavily_key = _get_secret("TAVILY_API_KEY")
+    web_hits = rag.live_web_search(f"{user_text} Philippines price specs", tavily_api_key=tavily_key)
+    rag_tips = rag.query_rag(user_text, n_results=2)
+    return {"content": f"**Recommended Specs & Advice:**\n{rag_tips}\n\n{web_hits}{note}"}
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -237,7 +241,7 @@ def _fetch_free_gemini_models(api_key: str) -> list[str]:
 def _get_gemini_candidates(api_key: str) -> list[str]:
     """Returns real, free-tier Gemini models in priority order."""
     discovered = _fetch_free_gemini_models(api_key)
-    preferred = ["gemini-3.8-flash", "gemini-4-neon", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-4-hydrogen"]
+    preferred = ["gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-4-hydrogen"]
 
     ordered = []
     cached = st.session_state.get("_gemini_model")
@@ -257,10 +261,10 @@ def _post_gemini_with_fallback(api_key: str, candidates: list[str], payload: dic
     """Posts to Gemini generateContent, skipping dead 404s and falling back on timeouts/429/503."""
     tried = []
     last_msg = ""
-    for model in candidates[:10]:
+    for model in candidates[:6]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         try:
-            r = requests.post(url, json=payload, timeout=15)
+            r = requests.post(url, json=payload, timeout=20)
         except requests.exceptions.Timeout:
             if st.session_state.get("_gemini_model") == model:
                 st.session_state.pop("_gemini_model", None)
@@ -382,17 +386,17 @@ def get_techwise_reply(messages: list[dict], beginner_mode: bool = True, categor
     tavily_key = _get_secret("TAVILY_API_KEY")
 
     errors = []
-    if key := _get_secret("GEMINI_API_KEY"):
-        try:
-            return _run_gemini(key, system_text, messages, tavily_key)
-        except Exception as e:
-            errors.append(f"Gemini: {_clean_err(e)}")
-
     if key := _get_secret("GROQ_API_KEY"):
         try:
             return _run_groq(key, system_text, messages, tavily_key)
         except Exception as e:
             errors.append(f"Groq: {_clean_err(e)}")
+
+    if key := _get_secret("GEMINI_API_KEY"):
+        try:
+            return _run_gemini(key, system_text, messages, tavily_key)
+        except Exception as e:
+            errors.append(f"Gemini: {_clean_err(e)}")
 
     reason = " | ".join(errors) if errors else "No free API key configured"
     print(f"[TechWise fallback triggered]: {reason}")
