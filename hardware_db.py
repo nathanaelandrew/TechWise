@@ -2,6 +2,7 @@
 
 from itertools import product
 from urllib.parse import quote_plus
+import price_fetcher as pf
 
 CPUS = [
     {"name": "AMD Ryzen 5 5600G", "socket": "AM4", "tdp": 65, "igpu": True, "game": 55, "prod": 62, "price": 6200,
@@ -135,29 +136,47 @@ def is_compatible(cpu, gpu, mobo, ram, psu, case) -> tuple[bool, list[str]]:
     reasons.append(f"{psu['wattage']}W covers est. ~{est_draw}W draw")
     return True, reasons
 
-def _part_sources(key: str, name: str) -> dict:
-    """Generates verified PH retailer lookup links for a component."""
+def _part_sources(key: str, name: str, live: dict | None = None) -> dict:
+    """Generates verified PH retailer lookup links (plus exact live store match if found)."""
     clean = name.replace('"', "").replace("(2x8GB)", "").replace("(2x16GB)", "").replace("(iGPU)", "").strip()
     if key == "PSU":
         clean = f"{clean} PSU"
     elif key == "SSD":
         clean = f"{clean} SSD"
     q = quote_plus(clean)
-    return {
+    src = {
         "key": key,
         "name": name,
         "bermor": f"https://bermorzone.com.ph/?s={q}&post_type=product",
         "dynaquest": f"https://dynaquestpc.com/search?type=product&q={q}",
         "datablitz": f"https://ecommerce.datablitz.com.ph/search?type=product&q={q}",
     }
+    if live:
+        src["live_store"] = live["store"]
+        src["live_price"] = live["price"]
+        src["live_url"] = live["url"]
+        src["live_title"] = live["title"]
+    return src
+
+
+def _apply_live_prices_to_catalog(live_map: dict[str, dict]) -> None:
+    """Updates in-memory catalog prices so rebalancing respects real store prices."""
+    buckets = {"CPU": CPUS, "GPU": GPUS, "MOBO": MOBOS, "RAM": RAMS, "SSD": SSDS,
+               "PSU": PSUS, "CASE": CASES, "MON": MONITORS, "GEAR": PERIPHS}
+    for key, items in buckets.items():
+        for item in items:
+            if hit := live_map.get(f"{key}:{item['name']}"):
+                item["price"] = hit["price"]
+
 
 def optimize_build(
     budget_php: int,
     use_case: str = "Gaming",
     resolution: str = "1080p",
     include_peripherals: bool = False,
+    _rebalance: bool = True,
 ) -> dict:
-    """Finds the highest-performing, 100% compatible PC build (and optional peripherals) within budget_php."""
+    """Finds the highest-performing, 100% compatible PC build synced with live PH store prices."""
     use = use_case.lower()
     is_gaming = any(k in use for k in ("gam", "esport", "fps"))
     is_editing = any(k in use for k in ("edit", "render", "creative", "3d"))
@@ -200,7 +219,7 @@ def optimize_build(
 
     if not valid_pcs:
         min_budget = 24000 if include_peripherals else 22000
-        return optimize_build(min_budget, use_case, resolution, include_peripherals=include_peripherals)
+        return optimize_build(min_budget, use_case, resolution, include_peripherals=include_peripherals, _rebalance=False)
 
     chosen_mon = None
     chosen_periph = None
@@ -220,15 +239,11 @@ def optimize_build(
                     best_pick = (cpu, gpu, mobo, ram, ssd, psu, case, total, compat_list, mon, periph)
 
         if best_pick is None:
-            return optimize_build(24000, use_case, resolution, include_peripherals=True)
+            return optimize_build(24000, use_case, resolution, include_peripherals=True, _rebalance=False)
         cpu, gpu, mobo, ram, ssd, psu, case, total, best_compat, chosen_mon, chosen_periph = best_pick
     else:
         best_pc = max(valid_pcs, key=lambda x: x[0] + (x[1] / budget_php) * 3.0)
         _, total, cpu, gpu, mobo, ram, ssd, psu, case, best_compat = best_pc
-
-    est_draw = cpu["tdp"] + gpu["tdp"] + 100
-    headroom = round((1 - est_draw / psu["wattage"]) * 100)
-    pct_used = round(total / budget_php * 100)
 
     parts = [
         ("CPU", cpu["name"], cpu["why"], cpu["price"]),
@@ -242,6 +257,22 @@ def optimize_build(
     if chosen_mon and chosen_periph:
         parts.append(("MON", chosen_mon["name"], chosen_mon["why"], chosen_mon["price"]))
         parts.append(("GEAR", chosen_periph["name"], chosen_periph["why"], chosen_periph["price"]))
+
+    # Fetch live PH prices for selected parts & rebalance once if live prices push over budget
+    live_map = pf.fetch_prices_for_parts(parts)
+    if live_map:
+        _apply_live_prices_to_catalog(live_map)
+        parts = [
+            (k, p, w, live_map[f"{k}:{p}"]["price"] if f"{k}:{p}" in live_map else c)
+            for k, p, w, c in parts
+        ]
+        total = sum(p[3] for p in parts)
+        if _rebalance and total > budget_php * 1.02:
+            return optimize_build(budget_php, use_case, resolution, include_peripherals=include_peripherals, _rebalance=False)
+
+    est_draw = cpu["tdp"] + gpu["tdp"] + 100
+    headroom = round((1 - est_draw / psu["wattage"]) * 100)
+    pct_used = round(total / budget_php * 100)
 
     upgrades = []
     if ram["gb"] < 32:
@@ -258,10 +289,13 @@ def optimize_build(
         upgrades.append("Add a 1TB NVMe SSD as your library grows")
 
     set_label = "full setup (with monitor & peripherals)" if include_peripherals else "PC build"
+    live_count = len(live_map)
+    price_note = f" ({live_count} parts synced with live store prices)" if live_count else ""
+
     return {
         "title": f"₱{budget_php // 1000}K {use_case.lower()} {'full set' if include_peripherals else 'PC'}",
         "intro": (f"Here is a verified, 100% compatible **₱{total:,}** {set_label} tailored for **{use_case}** "
-                  f"at **{resolution}** (within your ₱{budget_php:,} budget)."),
+                  f"at **{resolution}**{price_note}."),
         "parts": parts,
         "stats": [
             ("Target", f"{resolution} · {use_case.split()[0]}"),
@@ -271,7 +305,7 @@ def optimize_build(
         ],
         "compat": best_compat,
         "upgrades": upgrades[:3],
-        "sources": [_part_sources(k, p) for k, p, _, _ in parts],
+        "sources": [_part_sources(k, p, live_map.get(f"{k}:{p}")) for k, p, _, _ in parts],
     }
 
 

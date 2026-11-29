@@ -137,30 +137,42 @@ def render_build(build: dict) -> None:
 <div class="tw-surf" style="padding:16px"><b style="font-size:13px">Compatibility check</b><div style="margin-top:8px">{checks}</div></div>
 <div class="tw-surf" style="padding:16px"><b style="font-size:13px">Upgrade path</b><div style="margin-top:8px">{ups}</div></div>
 </div>""")
+
     if sources := build.get("sources"):
-        src_rows = "".join(
-            f'<div class="tw-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'
-            f'<div><span class="tw-k" style="margin-right:8px">{s["key"]}</span>'
-            f'<span style="color:#EDEDEF">{s["name"]}</span></div>'
-            f'<div style="display:flex;gap:6px;flex-wrap:wrap">'
-            f'<a href="{s["bermor"]}" target="_blank" rel="noopener noreferrer" '
-            f'style="font-size:11px;color:{ui.ACCENT};text-decoration:none;background:#1E1E23;'
-            f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">Bermor ↗</a>'
-            f'<a href="{s["dynaquest"]}" target="_blank" rel="noopener noreferrer" '
-            f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
-            f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">DynaQuest ↗</a>'
-            f'<a href="{s["datablitz"]}" target="_blank" rel="noopener noreferrer" '
-            f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
-            f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">DataBlitz ↗</a>'
-            f'</div></div>'
-            for s in sources
-        )
+        src_rows = []
+        for s in sources:
+            live_badge = ""
+            if s.get("live_url"):
+                live_badge = (
+                    f'<a href="{s["live_url"]}" target="_blank" rel="noopener noreferrer" '
+                    f'title="{s.get("live_title", "")}" '
+                    f'style="font-size:11px;color:#09090B;font-weight:600;text-decoration:none;'
+                    f'background:{ui.ACCENT};padding:3px 8px;border-radius:6px">'
+                    f'Live: ₱{s["live_price"]:,} @ {s["live_store"]} ↗</a>'
+                )
+            src_rows.append(
+                f'<div class="tw-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'
+                f'<div><span class="tw-k" style="margin-right:8px">{s["key"]}</span>'
+                f'<span style="color:#EDEDEF">{s["name"]}</span></div>'
+                f'<div style="display:flex;gap:6px;flex-wrap:wrap">{live_badge}'
+                f'<a href="{s["bermor"]}" target="_blank" rel="noopener noreferrer" '
+                f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
+                f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">Bermor ↗</a>'
+                f'<a href="{s["dynaquest"]}" target="_blank" rel="noopener noreferrer" '
+                f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
+                f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">DynaQuest ↗</a>'
+                f'<a href="{s["datablitz"]}" target="_blank" rel="noopener noreferrer" '
+                f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
+                f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">DataBlitz ↗</a>'
+                f'</div></div>'
+            )
         html(f"""
 <div class="tw-surf" style="padding:16px;margin-top:12px">
 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
 <b style="font-size:13px">Sources &amp; live price check</b>
-<span style="font-size:11px;color:#8B8B94">Specs cross-referenced via TechPowerUp · PH pricing via local retailers</span>
-</div>{src_rows}</div>""")
+<span style="font-size:11px;color:#8B8B94">Green pills link directly to live in-stock PH listings</span>
+</div>{"".join(src_rows)}</div>""")
+
     has_periph = any(p[0] in ("MON", "GEAR") for p in build["parts"])
     st.write("Want me to adjust any component or tweak the budget?" if has_periph
              else "Want me to add a monitor and peripherals, or tweak the budget?")
