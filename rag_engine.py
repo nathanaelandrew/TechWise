@@ -121,7 +121,7 @@ def live_web_search(query: str, tavily_api_key: str | None = None) -> str:
             pass
         return None
 
-    def _web_search() -> str | None:
+    def _web_search(skip_ddg: bool = False) -> str | None:
         if api_key:
             try:
                 from tavily import TavilyClient
@@ -133,9 +133,11 @@ def live_web_search(query: str, tavily_api_key: str | None = None) -> str:
                     return "**Web Results:**\n" + "\n".join(lines)
             except Exception:
                 pass
+        if skip_ddg:
+            return None
         try:
             from duckduckgo_search import DDGS
-            with DDGS() as ddgs:
+            with DDGS(timeout=4) as ddgs:
                 results = list(ddgs.text(query, max_results=4))
             if results:
                 lines = [f"- **[{r.get('title', 'Source')}]({r.get('href', '')})**: {r.get('body', '')[:250]}" for r in results]
@@ -146,8 +148,10 @@ def live_web_search(query: str, tavily_api_key: str | None = None) -> str:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_store = pool.submit(_ph_stores)
-        f_web = pool.submit(_web_search)
-        sections = [s for s in (f_store.result(), f_web.result()) if s]
+        f_web = pool.submit(_web_search, False if api_key else False)
+        store_res = f_store.result()
+        web_res = f_web.result()
+        sections = [s for s in (store_res, web_res) if s]
 
     out = "\n\n".join(sections) if sections else "No live search results found. Clarify that prices are estimates and may vary by store."
     _SEARCH_CACHE[cache_key] = (now, out)

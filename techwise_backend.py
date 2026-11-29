@@ -7,6 +7,7 @@ import os
 import re
 import requests
 import streamlit as st
+import time
 from openai import APIStatusError, OpenAI
 
 import hardware_db as hw
@@ -261,10 +262,10 @@ def _post_gemini_with_fallback(api_key: str, candidates: list[str], payload: dic
     """Posts to Gemini generateContent, skipping dead 404s and falling back on timeouts/429/503."""
     tried = []
     last_msg = ""
-    for model in candidates[:6]:
+    for model in candidates[:3]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         try:
-            r = requests.post(url, json=payload, timeout=20)
+            r = requests.post(url, json=payload, timeout=12)
         except requests.exceptions.Timeout:
             if st.session_state.get("_gemini_model") == model:
                 st.session_state.pop("_gemini_model", None)
@@ -293,6 +294,7 @@ def _post_gemini_with_fallback(api_key: str, candidates: list[str], payload: dic
 
 def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key: str | None) -> dict:
     """Uses Google's native Gemini REST API with function calling and automatic free-model fallback."""
+    t0 = time.perf_counter()
     candidates = _get_gemini_candidates(api_key)
 
     contents = [
@@ -324,6 +326,7 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
 
         if not calls:
             texts = [p["text"] for p in parts if "text" in p and not p.get("thought")]
+            print(f"[TechWise] Gemini ({active_model}) finished in {time.perf_counter() - t0:.2f}s (steps={step + 1})")
             return {"content": "\n".join(texts).strip() or "How can I help with your tech setup?", "build": generated_build}
 
         contents.append(cand_content)
@@ -331,7 +334,9 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
         for fc in calls:
             fn_name = fc["name"]
             args = fc.get("args", {})
+            t_tool = time.perf_counter()
             tool_out, maybe_build = _execute_tool(fn_name, args, tavily_key)
+            print(f"[TechWise] tool {fn_name} took {time.perf_counter() - t_tool:.2f}s")
             if maybe_build is not None:
                 generated_build = maybe_build
             func_responses.append({"functionResponse": {"name": fn_name, "response": {"result": tool_out}}})
@@ -354,10 +359,9 @@ def _fetch_groq_models(api_key: str) -> list[str]:
         "llama-3.3-70b-versatile",
         "meta-llama/llama-4-scout-17b-16e-instruct",
         "meta-llama/llama-4-maverick-17b-128e-instruct",
-        "qwen/qwen3-32b",
-        "openai/gpt-oss-120b",
-        "openai/gpt-oss-20b",
         "llama-3.1-8b-instant",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3-32b",
     ]
     ordered = [m for m in preferred if m in discovered]
     for m in discovered:
@@ -368,6 +372,7 @@ def _fetch_groq_models(api_key: str) -> list[str]:
 
 def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: str | None) -> dict:
     """Runs tool-calling loop using Groq's free tier with automatic model discovery & fallback."""
+    t0 = time.perf_counter()
     client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
     discovered = _fetch_groq_models(api_key)
     cached = st.session_state.get("_groq_model")
@@ -380,13 +385,15 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
     for step in range(5):
         response = None
         last_err = None
-        for model in candidates[:6]:
+        active_model = None
+        for model in candidates[:4]:
             kwargs = {"model": model, "messages": convo, "temperature": 0.3}
             if step < 4:
                 kwargs["tools"] = TOOLS
                 kwargs["tool_choice"] = "auto"
             try:
                 response = client.chat.completions.create(**kwargs)
+                active_model = model
                 st.session_state["_groq_model"] = model
                 candidates = [model] + [c for c in candidates if c != model]
                 break
@@ -407,13 +414,17 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
 
         msg = response.choices[0].message
         if not msg.tool_calls:
-            return {"content": msg.content or "How can I help with your tech setup?", "build": generated_build}
+            clean_txt = re.sub(r"<think>.*?</think>", "", msg.content or "", flags=re.S).strip()
+            print(f"[TechWise] Groq ({active_model}) finished in {time.perf_counter() - t0:.2f}s (steps={step + 1})")
+            return {"content": clean_txt or "How can I help with your tech setup?", "build": generated_build}
 
         convo.append(msg)
         for tc in msg.tool_calls:
             fn_name = tc.function.name
             args = json.loads(tc.function.arguments or "{}")
+            t_tool = time.perf_counter()
             tool_out, maybe_build = _execute_tool(fn_name, args, tavily_key)
+            print(f"[TechWise] tool {fn_name} took {time.perf_counter() - t_tool:.2f}s")
             if maybe_build is not None:
                 generated_build = maybe_build
             convo.append({"role": "tool", "tool_call_id": tc.id, "content": tool_out})
