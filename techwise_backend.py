@@ -23,6 +23,7 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - `check_parts_compatibility`: Call this when a user asks about upgrading an existing PC, checking bottlenecks, or whether parts work together.
 - `search_tech_knowledge`: Call this to retrieve verified hardware explanations, VRAM/DDR/PSU guidelines, and buying advice from TechWise's RAG knowledge base.
 - `web_search_prices_and_gadgets`: Call this when recommending laptops, smartphones, tablets, peripherals, or checking current live Philippine prices (e.g., Shopee/Lazada/Datablitz/Bermor) and latest releases.
+- After 1–2 tool searches, synthesize a clear answer with clickable source links—do not repeat searches unnecessarily.
 
 3. Strict Guardrails & Constraints:
 - Do NOT invent specifications, benchmark figures, or exact store stock listings.
@@ -30,8 +31,8 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - Do NOT recommend incompatible PC components.
 - Do NOT carry out purchases or exhibit brand bias.
 - Do NOT give dangerous repair instructions (e.g., opening a PSU or handling live high voltage); advise seeing a certified technician.
+- ALWAYS cite clickable Markdown source links `[Source Title](url)` whenever you recommend laptops, phones, tablets, peripherals, or quote specs/prices returned by `web_search_prices_and_gadgets`.
 - Remind users that real-world performance varies by thermals, drivers, and background tasks.
-- ALWAYS cite clickable Markdown source links `[Source Title](url)` whenever you recommend laptops, phones, tablets, or quote specs/prices returned by `web_search_prices_and_gadgets`.
 """
 
 TOOLS = [
@@ -85,7 +86,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "web_search_prices_and_gadgets",
-            "description": "Searches the live web for current laptop, smartphone, tablet recommendations, or live PH component prices.",
+            "description": "Searches the live web and PH stores for current laptop, smartphone, tablet, peripheral recommendations, or live PH prices.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -297,13 +298,15 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
     func_decls = [t["function"] for t in TOOLS]
     generated_build = None
 
-    for _ in range(4):
+    for step in range(5):
         payload = {
             "systemInstruction": {"parts": [{"text": system_text}]},
             "contents": contents,
-            "tools": [{"functionDeclarations": func_decls}],
             "generationConfig": {"temperature": 0.3},
         }
+        if step < 4:
+            payload["tools"] = [{"functionDeclarations": func_decls}]
+
         data, active_model = _post_gemini_with_fallback(api_key, candidates, payload)
         candidates = [active_model] + [c for c in candidates if c != active_model]
 
@@ -340,14 +343,17 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
     convo = [{"role": "system", "content": system_text}] + messages
     generated_build = None
 
-    for _ in range(4):
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=convo,
-            tools=TOOLS,
-            tool_choice="auto",
-            temperature=0.3,
-        )
+    for step in range(5):
+        kwargs = {
+            "model": "llama-3.3-70b-versatile",
+            "messages": convo,
+            "temperature": 0.3,
+        }
+        if step < 4:
+            kwargs["tools"] = TOOLS
+            kwargs["tool_choice"] = "auto"
+
+        response = client.chat.completions.create(**kwargs)
         msg = response.choices[0].message
 
         if not msg.tool_calls:

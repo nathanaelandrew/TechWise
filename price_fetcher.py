@@ -164,3 +164,57 @@ def fetch_prices_for_parts(parts: list[tuple[str, str, str, int]]) -> dict[str, 
             if hit := fut.result():
                 results[f"{k}:{name}"] = hit
     return results
+
+def search_any_products(query: str, limit: int = 5) -> list[dict]:
+    """Searches Bermor, DynaQuest, and DataBlitz for any general product or brand query."""
+    q = quote_plus(query)
+
+    def _bermor() -> list[dict]:
+        try:
+            r = requests.get(
+                f"https://bermorzone.com.ph/wp-json/wc/store/v1/products?search={q}&per_page={limit}",
+                headers=_HEADERS,
+                timeout=4,
+            )
+            if not r.ok:
+                return []
+            out = []
+            for p in r.json():
+                prices = p.get("prices", {})
+                minor = int(prices.get("currency_minor_unit", 2))
+                raw = float(prices.get("price", 0)) / (10 ** minor)
+                if raw > 0:
+                    out.append({"store": "Bermor", "title": unescape(p.get("name", "")),
+                                "price": round(raw), "url": p.get("permalink", "")})
+            return out
+        except Exception:
+            return []
+
+    def _shopify(store: str, base: str) -> list[dict]:
+        try:
+            r = requests.get(
+                f"{base}/search/suggest.json?q={q}&resources[type]=product&resources[limit]={limit}",
+                headers=_HEADERS,
+                timeout=4,
+            )
+            if not r.ok:
+                return []
+            prods = r.json().get("resources", {}).get("results", {}).get("products", [])
+            out = []
+            for p in prods:
+                price = float(re.sub(r"[^\d.]", "", str(p.get("price", "0"))) or 0)
+                url = p.get("url", "")
+                if price > 0:
+                    out.append({"store": store, "title": unescape(p.get("title", "")),
+                                "price": round(price), "url": f"{base}{url}" if url.startswith("/") else url})
+            return out
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f1 = pool.submit(_bermor)
+        f2 = pool.submit(_shopify, "DynaQuest", "https://dynaquestpc.com")
+        f3 = pool.submit(_shopify, "DataBlitz", "https://ecommerce.datablitz.com.ph")
+        combined = f1.result() + f2.result() + f3.result()
+
+    return combined[: limit * 2]

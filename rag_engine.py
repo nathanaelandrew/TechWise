@@ -84,35 +84,45 @@ def query_rag(query: str, n_results: int = 3) -> str:
 
 
 def live_web_search(query: str, tavily_api_key: str | None = None) -> str:
-    """Searches live web prices, laptop models, or specs using Tavily (preferred) or DuckDuckGo."""
-    api_key = tavily_api_key or os.getenv("TAVILY_API_KEY")
+    """Searches PH tech stores directly + Tavily/DuckDuckGo for live products, gadgets, and prices."""
+    sections = []
 
-    # 1. Try Tavily API (if key configured)
+    # 1. Direct PH store catalog check (Bermor, DynaQuest, DataBlitz)
+    try:
+        import price_fetcher as pf
+        store_hits = pf.search_any_products(query, limit=4)
+        if store_hits:
+            lines = [f"- **[{h['title']}]({h['url']})** — ₱{h['price']:,} ({h['store']})" for h in store_hits]
+            sections.append("**Live PH Store Listings:**\n" + "\n".join(lines))
+    except Exception:
+        pass
+
+    # 2. Tavily API (if key configured)
+    api_key = tavily_api_key or os.getenv("TAVILY_API_KEY")
     if api_key:
         try:
             from tavily import TavilyClient
             client = TavilyClient(api_key=api_key)
-            resp = client.search(query=query, max_results=5, search_depth="basic")
+            resp = client.search(query=query, max_results=4, search_depth="basic")
             results = resp.get("results", [])
             if results:
-                return "\n".join(
-                    f"- **[{r.get('title', 'Source')}]({r.get('url', '')})**: {r.get('content', '')[:300]}"
-                    for r in results
-                )
+                lines = [f"- **[{r.get('title', 'Source')}]({r.get('url', '')})**: {r.get('content', '')[:280]}" for r in results]
+                sections.append("**Web Results:**\n" + "\n".join(lines))
         except Exception:
-            pass  # Fall through to DuckDuckGo
+            pass
 
-    # 2. Fallback: Free DuckDuckGo search (no API key needed)
-    try:
-        from duckduckgo_search import DDGS
-        with DDGS() as ddgs:
-            results = list(ddgs.text(query, max_results=5))
-        if results:
-            return "\n".join(
-                f"- **[{r.get('title', 'Source')}]({r.get('href', '')})**: {r.get('body', '')[:300]}"
-                for r in results
-            )
-    except Exception as e:
-        return f"Live search failed ({e}). Rely on general estimates and explicitly state prices are estimates."
+    # 3. Fallback: DuckDuckGo if no web results yet
+    if len(sections) < 2:
+        try:
+            from duckduckgo_search import DDGS
+            with DDGS() as ddgs:
+                results = list(ddgs.text(query, max_results=4))
+            if results:
+                lines = [f"- **[{r.get('title', 'Source')}]({r.get('href', '')})**: {r.get('body', '')[:280]}" for r in results]
+                sections.append("**Web Results:**\n" + "\n".join(lines))
+        except Exception:
+            pass
 
-    return "No live search results found. Clarify that prices are estimates."
+    if sections:
+        return "\n\n".join(sections)
+    return "No live search results found. Clarify that prices are estimates and may vary by store."
