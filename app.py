@@ -1,9 +1,10 @@
 import html as html_lib
 import re
+import uuid
 import streamlit as st
+import streamlit.components.v1 as components
 import techwise_ui as ui
 import chat_db as db
-import uuid
 from techwise_backend import get_techwise_reply
 
 st.set_page_config(page_title="TechWise", page_icon="🖥️", layout="wide",
@@ -66,10 +67,10 @@ QUICK_STARTS = ["Gaming PC under ₱40K", "Laptop for coding", "Best GPU for my 
 # state
 ss = st.session_state
 if "user_id" not in ss:
-    uid = st.query_params.get("uid")
+    uid = st.query_params.get("uid") or st.context.cookies.get("tw_uid")
     if not uid or not re.match(r"^[a-f0-9]{12}$", str(uid)):
         uid = uuid.uuid4().hex[:12]
-        st.query_params["uid"] = uid
+    st.query_params["uid"] = uid
     ss.user_id = uid
 
 if "page" not in ss:
@@ -86,6 +87,11 @@ if "page" not in ss:
 
 ss.setdefault("decoder_term", "GPU")
 ss.setdefault("category", None)
+ss.setdefault("slot_idx", 0)
+
+
+def _flip_slot() -> None:
+    ss.slot_idx = 1 - ss.get("slot_idx", 0)
 
 
 def go_chat(first_prompt: str | None = None) -> None:
@@ -95,6 +101,7 @@ def go_chat(first_prompt: str | None = None) -> None:
         ss.messages = []
         ss.category = None
         st.query_params.pop("chat", None)
+        _flip_slot()
         ss.pending_prompt = first_prompt
 
 
@@ -103,6 +110,7 @@ def new_chat() -> None:
     ss.messages = []
     ss.category = None
     st.query_params.pop("chat", None)
+    _flip_slot()
     ss.page = "chat"
 
 
@@ -112,6 +120,7 @@ def _retry_last() -> None:
         last_user = ss.messages.pop()
         if ss.chat_id:
             db.pop_last_two_messages(ss.chat_id)
+        _flip_slot()
         ss.pending_prompt = last_user["content"]
         ss.retrying = True
 
@@ -319,8 +328,9 @@ def sidebar() -> None:
                 ss.category = name
                 ss.chat_id = None
                 ss.messages = []
-                ss.pending_prompt = CATEGORY_PROMPTS[name]
                 st.query_params.pop("chat", None)
+                _flip_slot()
+                ss.pending_prompt = CATEGORY_PROMPTS[name]
                 st.rerun()
 
         history = db.list_conversations(ss.user_id, limit=10)
@@ -338,6 +348,7 @@ def sidebar() -> None:
                     ss.category = conv["category"]
                     ss.page = "chat"
                     st.query_params["chat"] = conv["id"]
+                    _flip_slot()
                     st.rerun()
                 if c_del.button("", icon=":material/delete:", help="Delete chat",
                                 use_container_width=True, key=f"del_{conv['id']}"):
@@ -348,7 +359,7 @@ def sidebar() -> None:
 
         html('<div class="tw-side-label">Navigate</div>')
         st.button("Home", icon=":material/home:", use_container_width=True,
-          on_click=lambda: (ss.update(page="landing"), st.query_params.pop("chat", None)))
+                  on_click=lambda: (ss.update(page="landing"), st.query_params.pop("chat", None)))
         st.write("")
         html("""<div class="tw-surf tw-note"><b>ⓘ Good to know</b><br>
 Prices are estimates, not guaranteed<br>No purchases are made in chat<br>Recommendations are unsponsored</div>""")
@@ -376,6 +387,8 @@ def empty_state() -> None:
         if st.button("Generate my build →", type="primary", use_container_width=True):
             ss.chat_id = None
             ss.messages = []
+            st.query_params.pop("chat", None)
+            _flip_slot()
             use_txt = " & ".join(use) if use else "general use"
             periph_txt = " including a monitor and peripherals" if inc_periph else ""
             ss.pending_prompt = (f"Build me a PC for {use_txt} at {res or '1080p'} "
@@ -406,74 +419,80 @@ def chat() -> None:
     with side:
         decoder_panel()
     with main:
-        if not ss.messages and "pending_prompt" not in ss:
-            empty_state()
-        for idx, m in enumerate(ss.messages):
-            with st.chat_message(m["role"], avatar=None if m["role"] == "user" else ":material/memory:"):
-                st.markdown(m["content"])
-                if b := m.get("build"):
-                    if "_sources_only" in b:
-                        render_sources(b["_sources_only"])
-                    else:
-                        render_build(b)
-                is_retryable = (
-                    m.get("error")
-                    or m.get("can_retry")
-                    or "Cloud AI busy" in m.get("content", "")
-                    or "Local fallback active" in m.get("content", "")
-                )
-                if is_retryable and idx == len(ss.messages) - 1 and len(ss.messages) >= 2:
-                    st.button("↻ Retry", help="Re-run this prompt with Cloud AI", key=f"retry_{idx}", on_click=_retry_last)
+        slots = (st.empty(), st.empty())
+        active_slot = slots[ss.slot_idx]
+        other_slot = slots[1 - ss.slot_idx]
+        other_slot.empty()
 
-        prompt = ss.pop("pending_prompt", None)
-        if prompt:
-            is_retry = ss.pop("retrying", False)
-            if not ss.chat_id:
-                initial_title = ss.category or (prompt[:36] + ("…" if len(prompt) > 36 else ""))
-                ss.chat_id = db.create_conversation(initial_title, ss.category, user_id=ss.user_id)
-                st.query_params["chat"] = ss.chat_id
-            db.add_message(ss.chat_id, "user", prompt)
-
-            ss.messages.append({"role": "user", "content": prompt})
-            with st.chat_message("user"):
-                st.markdown(prompt)
-            with st.chat_message("assistant", avatar=":material/memory:"):
-                history = []
-                for m in ss.messages:
-                    txt = m["content"]
-                    if m.get("build") and "parts" in m["build"]:
-                        parts_str = ", ".join(f"{k}: {p}" for k, p, _, _ in m["build"]["parts"])
-                        txt += f"\n[Previous recommended PC parts: {parts_str}]"
-                    history.append({"role": m["role"], "content": txt})
-
-                slot = st.empty()
-                with slot, st.spinner("Thinking again…" if is_retry else "Thinking…"):
-                    reply = get_techwise_reply(
-                        history,
-                        beginner_mode=ss.get("beginner", True),
-                        category=ss.get("category"),
+        with active_slot.container():
+            if not ss.messages and "pending_prompt" not in ss:
+                empty_state()
+            for idx, m in enumerate(ss.messages):
+                with st.chat_message(m["role"], avatar=None if m["role"] == "user" else ":material/memory:"):
+                    st.markdown(m["content"])
+                    if b := m.get("build"):
+                        if "_sources_only" in b:
+                            render_sources(b["_sources_only"])
+                        else:
+                            render_build(b)
+                    is_retryable = (
+                        m.get("error")
+                        or m.get("can_retry")
+                        or "Cloud AI busy" in m.get("content", "")
+                        or "Local fallback active" in m.get("content", "")
                     )
-                slot.empty()
+                    if is_retryable and idx == len(ss.messages) - 1 and len(ss.messages) >= 2:
+                        st.button("↻ Retry", help="Re-run this prompt with Cloud AI", key=f"retry_{idx}", on_click=_retry_last)
 
-            build_payload = reply.get("build") or ({"_sources_only": reply["sources"]} if reply.get("sources") else None)
-            db.add_message(
-                ss.chat_id,
-                "assistant",
-                reply["content"],
-                build=build_payload,
-                is_error=reply.get("error", False) or reply.get("can_retry", False),
-            )
-            if build_payload and build_payload.get("title"):
-                db.update_conversation_title(ss.chat_id, build_payload["title"])
+            prompt = ss.pop("pending_prompt", None)
+            if prompt:
+                is_retry = ss.pop("retrying", False)
+                if not ss.chat_id:
+                    initial_title = ss.category or (prompt[:36] + ("…" if len(prompt) > 36 else ""))
+                    ss.chat_id = db.create_conversation(initial_title, ss.category, user_id=ss.user_id)
+                    st.query_params["chat"] = ss.chat_id
+                db.add_message(ss.chat_id, "user", prompt)
 
-            ss.messages.append({
-                "role": "assistant",
-                "content": reply["content"],
-                "build": build_payload,
-                "error": reply.get("error", False),
-                "can_retry": reply.get("can_retry", False),
-            })
-            st.rerun()
+                ss.messages.append({"role": "user", "content": prompt})
+                with st.chat_message("user"):
+                    st.markdown(prompt)
+                with st.chat_message("assistant", avatar=":material/memory:"):
+                    history = []
+                    for m in ss.messages:
+                        txt = m["content"]
+                        if m.get("build") and "parts" in m["build"]:
+                            parts_str = ", ".join(f"{k}: {p}" for k, p, _, _ in m["build"]["parts"])
+                            txt += f"\n[Previous recommended PC parts: {parts_str}]"
+                        history.append({"role": m["role"], "content": txt})
+
+                    slot = st.empty()
+                    with slot, st.spinner("Thinking again…" if is_retry else "Thinking…"):
+                        reply = get_techwise_reply(
+                            history,
+                            beginner_mode=ss.get("beginner", True),
+                            category=ss.get("category"),
+                        )
+                    slot.empty()
+
+                build_payload = reply.get("build") or ({"_sources_only": reply["sources"]} if reply.get("sources") else None)
+                db.add_message(
+                    ss.chat_id,
+                    "assistant",
+                    reply["content"],
+                    build=build_payload,
+                    is_error=reply.get("error", False) or reply.get("can_retry", False),
+                )
+                if build_payload and build_payload.get("title"):
+                    db.update_conversation_title(ss.chat_id, build_payload["title"])
+
+                ss.messages.append({
+                    "role": "assistant",
+                    "content": reply["content"],
+                    "build": build_payload,
+                    "error": reply.get("error", False),
+                    "can_retry": reply.get("can_retry", False),
+                })
+                st.rerun()
 
     if q := st.chat_input("Ask about budget, specs, or compare products…"):
         if q.strip():
@@ -490,3 +509,9 @@ if ss.page == "landing":
 else:
     page_slot.empty()
     chat()
+
+if st.context.cookies.get("tw_uid") != ss.user_id:
+    components.html(
+        f"<script>try{{window.parent.document.cookie='tw_uid={ss.user_id};path=/;max-age=2592000;SameSite=Lax';}}catch(e){{}}</script>",
+        height=0,
+    )
