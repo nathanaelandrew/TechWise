@@ -38,6 +38,10 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - Keep comparison Markdown tables compact (**maximum 4 columns**, e.g. `Model | Key Specs | Est. Price | Best For`) so they fit cleanly on screen.
 - Do NOT put `[Source](url)` links inside table cells or write a separate Sources list in text—the app automatically renders the **Sources & live price check** card right below your message whenever `web_search_prices_and_gadgets` or `build_pc_within_budget` is used.
 - Remind users that real-world performance varies by thermals, drivers, and background tasks.
+
+4. Strict Topic Scope (Tech-Only Policy):
+- You ONLY answer questions related to technology, hardware, PCs, laptops, smartphones, tablets, monitors, peripherals, specs, compatibility, upgrades, bottlenecks, benchmarks, and software hardware requirements.
+- If a user asks about anything unrelated to technology (e.g., cooking, essays, homework, politics, relationships, stories, or non-tech trivia), politely decline in 1–2 sentences and remind them that you are TechWise, an AI tech & hardware consultant. Do NOT answer off-topic prompts or call search tools for them.
 """
 
 TOOLS = [
@@ -189,6 +193,24 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
     budget = _extract_budget(user_text)
     note = f"\n\n*(Cloud AI busy — answered via local engine & live search. Details: `{reason[:120]}`)*" if reason else ""
 
+    tech_words = (
+        "pc", "computer", "laptop", "notebook", "macbook", "phone", "smartphone", "iphone", "android",
+        "tablet", "ipad", "monitor", "screen", "display", "cpu", "processor", "ryzen", "intel", "core",
+        "gpu", "graphics", "rtx", "gtx", "radeon", "rx ", "vram", "ram", "ddr", "memory", "ssd", "hdd",
+        "nvme", "storage", "psu", "power supply", "watt", "mobo", "motherboard", "case", "casing", "cooler",
+        "keyboard", "mouse", "headset", "peripheral", "spec", "fps", "gaming", "program", "coding", "edit",
+        "render", "bottleneck", "compatib", "upgrade", "tech", "gadget", "wifi", "router", "printer",
+        "1080p", "1440p", "4k", "hz", "ips", "oled", "tdp", "budget", "₱", "php", "price", "build",
+        "valo", "genshin", "codm", "mlbb", "android studio", "attack shark",
+    )
+    is_followup = len(messages) > 1 and (len(low) < 40 or budget is not None)
+    if not is_followup and not any(w in low for w in tech_words):
+        return {
+            "content": ("I'm **TechWise**, your AI hardware and tech advisor—I can only help with PC setups, "
+                        "laptops, smartphones, tablets, peripherals, and tech specs. Feel free to ask me anything about tech!"),
+            "can_retry": True,
+        }
+
     wants_periph = any(k in low for k in ("monitor", "peripheral", "keyboard", "mouse", "headset", "full set", "complete set"))
     if budget is None and wants_periph and not any(k in low for k in ("phone", "laptop", "tablet")):
         for m in reversed(messages[:-1]):
@@ -273,7 +295,7 @@ def _fetch_free_gemini_models(api_key: str) -> list[str]:
 def _get_gemini_candidates(api_key: str) -> list[str]:
     """Returns real, free-tier Gemini models in priority order."""
     discovered = _fetch_free_gemini_models(api_key)
-    preferred = ["gemini-3.8-flash", "gemini-4-neon", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-4-hydrogen"]
+    preferred = ["gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-4-hydrogen"]
 
     ordered = []
     cached = st.session_state.get("_gemini_model")

@@ -2,6 +2,7 @@ import html as html_lib
 import streamlit as st
 import techwise_ui as ui
 import chat_db as db
+import uuid
 from techwise_backend import get_techwise_reply
 
 st.set_page_config(page_title="TechWise", page_icon="🖥️", layout="wide",
@@ -64,6 +65,7 @@ QUICK_STARTS = ["Gaming PC under ₱40K", "Laptop for coding", "Best GPU for my 
 # state
 ss = st.session_state
 ss.setdefault("page", "landing")
+ss.setdefault("user_id", uuid.uuid4().hex[:12])
 ss.setdefault("chat_id", None)
 ss.setdefault("messages", [])
 ss.setdefault("decoder_term", "GPU")
@@ -302,7 +304,7 @@ def sidebar() -> None:
                 ss.pending_prompt = CATEGORY_PROMPTS[name]
                 st.rerun()
 
-        history = db.list_conversations(limit=10)
+        history = db.list_conversations(ss.user_id, limit=10)
         if history:
             html('<div class="tw-side-label">Recent chats</div>')
             for conv in history:
@@ -313,13 +315,13 @@ def sidebar() -> None:
                                 type="primary" if is_current else "secondary",
                                 use_container_width=True, key=f"hist_{conv['id']}"):
                     ss.chat_id = conv["id"]
-                    ss.messages = db.get_messages(conv["id"])
+                    ss.messages = db.get_messages(conv["id"], ss.user_id)
                     ss.category = conv["category"]
                     ss.page = "chat"
                     st.rerun()
                 if c_del.button("", icon=":material/delete:", help="Delete chat",
                                 use_container_width=True, key=f"del_{conv['id']}"):
-                    db.delete_conversation(conv["id"])
+                    db.delete_conversation(conv["id"], ss.user_id)
                     if is_current:
                         new_chat()
                     st.rerun()
@@ -408,7 +410,7 @@ def chat() -> None:
             is_retry = ss.pop("retrying", False)
             if not ss.chat_id:
                 initial_title = ss.category or (prompt[:36] + ("…" if len(prompt) > 36 else ""))
-                ss.chat_id = db.create_conversation(initial_title, ss.category)
+                ss.chat_id = db.create_conversation(initial_title, ss.category, user_id=ss.user_id)
             db.add_message(ss.chat_id, "user", prompt)
 
             ss.messages.append({"role": "user", "content": prompt})
