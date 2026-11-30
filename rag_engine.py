@@ -4,6 +4,7 @@ from urllib.parse import quote_plus, urlparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 import time
+import re
 
 KNOWLEDGE_DOCS = [
     {
@@ -101,8 +102,12 @@ def query_rag(query: str, n_results: int = 3) -> str:
 
 
 def live_web_search_with_sources(query: str, tavily_api_key: str | None = None) -> tuple[str, list[dict]]:
-    """Runs PH store lookup and Tavily/DuckDuckGo in parallel, returning (text_summary, structured_sources)."""
+    """Runs PH store lookup and Tavily/DuckDuckGo in parallel, filtering out unrelated web links."""
     api_key = tavily_api_key or os.getenv("TAVILY_API_KEY")
+    q_words = [
+        w for w in re.findall(r"[a-z0-9]{3,}", query.lower())
+        if w not in ("the", "and", "for", "with", "best", "price", "philippines", "specs", "what", "which", "buy")
+    ]
 
     def _ph_stores() -> tuple[str | None, list[dict]]:
         try:
@@ -115,7 +120,7 @@ def live_web_search_with_sources(query: str, tavily_api_key: str | None = None) 
                     q = quote_plus(h["title"][:60])
                     srcs.append({
                         "key": "SHOP",
-                        "name": h["title"][:62] + ("…" if len(h["title"]) > 62 else ""),
+                        "name": h["title"][:50] + ("…" if len(h["title"]) > 50 else ""),
                         "live_store": h["store"],
                         "stores": {h["store"]: h},
                         "bermor": f"https://bermorzone.com.ph/?s={q}&post_type=product",
@@ -127,16 +132,26 @@ def live_web_search_with_sources(query: str, tavily_api_key: str | None = None) 
             pass
         return None, []
 
+    def _is_relevant(title: str, body: str, url: str) -> bool:
+        low_url = url.lower()
+        if any(bad in low_url for bad in ("support.microsoft.com", "microsoft.com/en", "login", "signin")):
+            return False
+        if not q_words:
+            return True
+        hay = f"{title} {body}".lower()
+        return any(w in hay for w in q_words)
+
     def _web_search() -> tuple[str | None, list[dict]]:
         raw_results = []
         if api_key:
             try:
                 from tavily import TavilyClient
                 client = TavilyClient(api_key=api_key)
-                resp = client.search(query=query, max_results=4, search_depth="basic")
+                resp = client.search(query=query, max_results=5, search_depth="basic")
                 raw_results = [
                     {"title": r.get("title", "Source"), "url": r.get("url", ""), "body": r.get("content", "")}
-                    for r in resp.get("results", []) if r.get("url")
+                    for r in resp.get("results", [])
+                    if r.get("url") and _is_relevant(r.get("title", ""), r.get("content", ""), r.get("url", ""))
                 ]
             except Exception:
                 pass
@@ -146,7 +161,8 @@ def live_web_search_with_sources(query: str, tavily_api_key: str | None = None) 
                 with DDGS(timeout=4) as ddgs:
                     raw_results = [
                         {"title": r.get("title", "Source"), "url": r.get("href", ""), "body": r.get("body", "")}
-                        for r in ddgs.text(query, max_results=4) if r.get("href")
+                        for r in ddgs.text(query, max_results=5)
+                        if r.get("href") and _is_relevant(r.get("title", ""), r.get("body", ""), r.get("href", ""))
                     ]
             except Exception:
                 pass
@@ -155,7 +171,7 @@ def live_web_search_with_sources(query: str, tavily_api_key: str | None = None) 
             srcs = [
                 {
                     "key": "WEB",
-                    "name": r["title"][:62] + ("…" if len(r["title"]) > 62 else ""),
+                    "name": r["title"][:50] + ("…" if len(r["title"]) > 50 else ""),
                     "direct_url": r["url"],
                     "direct_label": urlparse(r["url"]).netloc.removeprefix("www."),
                 }
@@ -171,7 +187,7 @@ def live_web_search_with_sources(query: str, tavily_api_key: str | None = None) 
         web_txt, web_srcs = f_web.result()
 
     sections = [s for s in (store_txt, web_txt) if s]
-    combined_srcs = store_srcs + web_srcs
+    combined_srcs = store_srcs if len(store_srcs) >= 2 else (store_srcs + web_srcs)
     out = "\n\n".join(sections) if sections else "No live search results found. Clarify that prices are estimates and may vary by store."
     return out, combined_srcs
 
