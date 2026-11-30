@@ -142,36 +142,41 @@ def render_build(build: dict) -> None:
     if sources := build.get("sources"):
         src_rows = []
         for s in sources:
-            live_badge = ""
-            if s.get("live_url"):
-                live_badge = (
-                    f'<a href="{s["live_url"]}" target="_blank" rel="noopener noreferrer" '
-                    f'title="{html_lib.escape(s.get("live_title", ""), quote=True)}" '
-                    f'style="font-size:11px;color:#09090B;font-weight:600;text-decoration:none;'
-                    f'background:{ui.ACCENT};padding:3px 8px;border-radius:6px">'
-                    f'Live: ₱{s["live_price"]:,} @ {s["live_store"]} ↗</a>'
-                )
+            stores_map = s.get("stores", {})
+            store_pills = []
+            for store_name, fallback_key in (("Bermor", "bermor"), ("DynaQuest", "dynaquest"), ("DataBlitz", "datablitz")):
+                hit = stores_map.get(store_name)
+                if hit:
+                    is_best = store_name == s.get("live_store")
+                    pill_style = (
+                        f"font-size:11px;color:#09090B;font-weight:600;text-decoration:none;"
+                        f"background:{ui.ACCENT};padding:3px 8px;border-radius:6px"
+                        if is_best else
+                        "font-size:11px;color:#EDEDEF;text-decoration:none;background:#1E1E23;"
+                        "border:1px solid rgba(255,255,255,.18);padding:3px 8px;border-radius:6px"
+                    )
+                    store_pills.append(
+                        f'<a href="{hit["url"]}" target="_blank" rel="noopener noreferrer" '
+                        f'title="{html_lib.escape(hit.get("title", ""), quote=True)}" '
+                        f'style="{pill_style}">{store_name} ₱{hit["price"]:,} ↗</a>'
+                    )
+                else:
+                    store_pills.append(
+                        f'<a href="{s[fallback_key]}" target="_blank" rel="noopener noreferrer" '
+                        f'style="font-size:11px;color:#8B8B94;text-decoration:none;background:#1E1E23;'
+                        f'border:1px solid rgba(255,255,255,.08);padding:3px 8px;border-radius:6px">{store_name} ↗</a>'
+                    )
             src_rows.append(
                 f'<div class="tw-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'
                 f'<div><span class="tw-k" style="margin-right:8px">{s["key"]}</span>'
                 f'<span style="color:#EDEDEF">{html_lib.escape(s["name"])}</span></div>'
-                f'<div style="display:flex;gap:6px;flex-wrap:wrap">{live_badge}'
-                f'<a href="{s["bermor"]}" target="_blank" rel="noopener noreferrer" '
-                f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
-                f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">Bermor ↗</a>'
-                f'<a href="{s["dynaquest"]}" target="_blank" rel="noopener noreferrer" '
-                f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
-                f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">DynaQuest ↗</a>'
-                f'<a href="{s["datablitz"]}" target="_blank" rel="noopener noreferrer" '
-                f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
-                f'border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:6px">DataBlitz ↗</a>'
-                f'</div></div>'
+                f'<div style="display:flex;gap:6px;flex-wrap:wrap">{"".join(store_pills)}</div></div>'
             )
         html(f"""
 <div class="tw-surf" style="padding:16px;margin-top:12px">
 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
 <b style="font-size:13px">Sources &amp; live price check</b>
-<span style="font-size:11px;color:#8B8B94">Green pills link directly to live in-stock PH listings</span>
+<span style="font-size:11px;color:#8B8B94">Green = lowest live in-stock PH price · direct product links</span>
 </div>{"".join(src_rows)}</div>""")
 
     has_periph = any(p[0] in ("MON", "GEAR") for p in build["parts"])

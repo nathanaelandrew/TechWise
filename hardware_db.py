@@ -156,6 +156,7 @@ def _part_sources(key: str, name: str, live: dict | None = None) -> dict:
         src["live_price"] = live["price"]
         src["live_url"] = live["url"]
         src["live_title"] = live["title"]
+        src["stores"] = live.get("stores", {})
     return src
 
 

@@ -20,6 +20,7 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - Communication Style: Clear and educational. Avoid gatekeeping or unnecessary technical elitism.
 - Keep answers concise, scannable, and bullet-focused so users get fast, clear guidance without walls of text.
 - NEVER wrap builds, specs, or lists inside Markdown code blocks (```) or 4-space indented text—always use normal Markdown headings and bullet points.
+- NEVER output raw HTML tags (`<ul>`, `<li>`, `<br>`, `<b>`) anywhere in your reply or inside table cells—use plain text separated by `·` or `;` inside tables.
 
 2. Capabilities & Tools (ALWAYS use your tools when relevant):
 - `build_pc_within_budget`: Call this whenever the user asks for a desktop PC build or setup for a budget, OR when they ask to add a monitor/peripherals to a build. Set `include_peripherals=True` whenever they want a monitor, keyboard, mouse, headset, or full setup included in the budget. When you call this tool, the app automatically renders an interactive parts table, budget breakdown, compatibility check, and upgrade path below your message—so keep your text response as a helpful, concise explanation and DO NOT rewrite the full parts list, giant Markdown tables, or fake `#` links!
@@ -107,6 +108,16 @@ _DEAD_GROQ_MODELS: set[str] = set()
 
 def _clean_err(err: Exception | str) -> str:
     return re.sub(r"key=[^&\s'\"]+", "key=***", str(err))
+
+def _clean_markdown(text: str) -> str:
+    """Strips stray code fences and raw HTML tags (like <ul><li> in tables) from LLM replies."""
+    text = re.sub(r"```(?:markdown|text|md)?\n?|```", "", text)
+    text = re.sub(r"</li>\s*<li>", " · ", text, flags=re.I)
+    text = re.sub(r"</?(?:ul|ol|li|p|div|span)\b[^>]*>", "", text, flags=re.I)
+    text = re.sub(r"<br\s*/?>", " · ", text, flags=re.I)
+    text = re.sub(r"</?(?:b|strong)>", "**", text, flags=re.I)
+    text = re.sub(r"</?(?:i|em)>", "*", text, flags=re.I)
+    return text.strip()
 
 
 def _get_secret(name: str) -> str | None:
@@ -344,7 +355,7 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
 
         if not calls:
             texts = [p["text"] for p in parts if "text" in p and not p.get("thought")]
-            final_txt = re.sub(r"```(?:markdown|text|md)?\n?|```", "", "\n".join(texts)).strip()
+            final_txt = _clean_markdown("\n".join(texts))
             print(f"[TechWise] Gemini ({active_model}) finished in {time.perf_counter() - t0:.2f}s (steps={step + 1})")
             return {"content": final_txt or "How can I help with your tech setup?", "build": generated_build}
 
@@ -485,7 +496,7 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
                 continue
 
             clean_txt = re.sub(r"<tool_call>.*?</tool_call>|<function=.*?</function>", "", clean_txt, flags=re.S).strip()
-            clean_txt = re.sub(r"```(?:markdown|text|md)?\n?|```", "", clean_txt).strip()
+            clean_txt = _clean_markdown(clean_txt)
             if not clean_txt:
                 if generated_build:
                     clean_txt = generated_build["intro"]
