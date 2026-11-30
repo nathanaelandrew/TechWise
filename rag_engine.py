@@ -3,7 +3,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 import time
-import chromadb
 
 KNOWLEDGE_DOCS = [
     {
@@ -78,6 +77,7 @@ _SEARCH_TTL = 1800  # 30 minutes
 def _get_collection():
     global _collection
     if _collection is None:
+        import chromadb
         client = chromadb.PersistentClient(path="./chroma_db")
         _collection = client.get_or_create_collection(name="techwise_guides")
         if _collection.count() != len(KNOWLEDGE_DOCS):

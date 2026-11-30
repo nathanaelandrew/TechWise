@@ -177,6 +177,7 @@ def optimize_build(
     _rebalance: bool = True,
 ) -> dict:
     """Finds the highest-performing, 100% compatible PC build synced with live PH store prices."""
+    budget_php = max(int(budget_php or 40000), 18000)
     use = use_case.lower()
     is_gaming = any(k in use for k in ("gam", "esport", "fps"))
     is_editing = any(k in use for k in ("edit", "render", "creative", "3d"))

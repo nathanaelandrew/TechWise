@@ -200,15 +200,19 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
         rag_tips = rag.query_rag(user_text, n_results=2)
         return {"content": f"{build['intro']}\n\n**Key Hardware Notes:**\n{rag_tips}{note}", "build": build, "can_retry": True}
 
-    if any(k in low for k in ("bottleneck", "compatib", "upgrade", "psu", "watt")):
+    is_internal_compat = any(k in low for k in ("bottleneck", "compatib", "psu", "watt")) or (
+        "upgrade" in low and any(k in low for k in ("cpu", "gpu", "ram", "mobo", "motherboard", "ryzen", "intel", "rtx", "rx ", "pc"))
+    )
+    if is_internal_compat and not any(k in low for k in ("monitor", "laptop", "phone", "mouse", "keyboard")):
         psu_match = re.search(r"(\d{3,4})\s*w\b", low)
         compat_out = hw.check_custom_parts(
             cpu_query=user_text,
             gpu_query=user_text,
             psu_wattage=int(psu_match.group(1)) if psu_match else 0,
         )
-        rag_tips = rag.query_rag(user_text, n_results=2)
-        return {"content": f"**Compatibility & Upgrade Check:**\n{compat_out}\n\n**Hardware Guidelines:**\n{rag_tips}{note}", "can_retry": True}
+        if "Specific part was not found" not in compat_out:
+            rag_tips = rag.query_rag(user_text, n_results=2)
+            return {"content": f"**Compatibility & Upgrade Check:**\n{compat_out}\n\n**Hardware Guidelines:**\n{rag_tips}{note}", "can_retry": True}
 
     tavily_key = _get_secret("TAVILY_API_KEY")
     web_hits = rag.live_web_search(f"{user_text} Philippines price specs", tavily_api_key=tavily_key)
@@ -321,7 +325,11 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
         if step < 4:
             payload["tools"] = [{"functionDeclarations": func_decls}]
         else:
-            contents.append({"role": "user", "parts": [{"text": "Write your final helpful answer now based on the information gathered above."}]})
+            nudge = {"text": "Write your final helpful answer now based on the information gathered above."}
+            if contents and contents[-1]["role"] == "user":
+                contents[-1]["parts"].append(nudge)
+            else:
+                contents.append({"role": "user", "parts": [nudge]})
 
         data, active_model = _post_gemini_with_fallback(api_key, candidates, payload)
         candidates = [active_model] + [c for c in candidates if c != active_model]

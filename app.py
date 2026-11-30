@@ -1,3 +1,4 @@
+import html as html_lib
 import streamlit as st
 import techwise_ui as ui
 import chat_db as db
@@ -145,7 +146,7 @@ def render_build(build: dict) -> None:
             if s.get("live_url"):
                 live_badge = (
                     f'<a href="{s["live_url"]}" target="_blank" rel="noopener noreferrer" '
-                    f'title="{s.get("live_title", "")}" '
+                    f'title="{html_lib.escape(s.get("live_title", ""), quote=True)}" '
                     f'style="font-size:11px;color:#09090B;font-weight:600;text-decoration:none;'
                     f'background:{ui.ACCENT};padding:3px 8px;border-radius:6px">'
                     f'Live: ₱{s["live_price"]:,} @ {s["live_store"]} ↗</a>'
@@ -153,7 +154,7 @@ def render_build(build: dict) -> None:
             src_rows.append(
                 f'<div class="tw-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'
                 f'<div><span class="tw-k" style="margin-right:8px">{s["key"]}</span>'
-                f'<span style="color:#EDEDEF">{s["name"]}</span></div>'
+                f'<span style="color:#EDEDEF">{html_lib.escape(s["name"])}</span></div>'
                 f'<div style="display:flex;gap:6px;flex-wrap:wrap">{live_badge}'
                 f'<a href="{s["bermor"]}" target="_blank" rel="noopener noreferrer" '
                 f'style="font-size:11px;color:#C9C9CF;text-decoration:none;background:#1E1E23;'
@@ -426,8 +427,9 @@ def chat() -> None:
             st.rerun()
 
     if q := st.chat_input("Ask about budget, specs, or compare products…"):
-        ss.pending_prompt = q
-        st.rerun()
+        if q.strip():
+            ss.pending_prompt = q.strip()
+            st.rerun()
     st.caption("TechWise can make mistakes. Verify prices, availability and specs with official sources.")
 
 
