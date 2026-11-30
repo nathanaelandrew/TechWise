@@ -2,7 +2,6 @@ import html as html_lib
 import re
 import uuid
 import streamlit as st
-import streamlit.components.v1 as components
 import techwise_ui as ui
 import chat_db as db
 from techwise_backend import get_techwise_reply
@@ -511,7 +510,12 @@ else:
     chat()
 
 if st.context.cookies.get("tw_uid") != ss.user_id:
-    components.html(
-        f"<script>try{{window.parent.document.cookie='tw_uid={ss.user_id};path=/;max-age=2592000;SameSite=Lax';}}catch(e){{}}</script>",
-        height=0,
+    cookie_html = (
+        f"<script>try{{window.parent.document.cookie='tw_uid={ss.user_id};"
+        "path=/;max-age=2592000;SameSite=Lax';}}catch(e){{}}</script>"
     )
+    if hasattr(st, "iframe"):
+        st.iframe(cookie_html, width=1, height=1)
+    else:
+        import streamlit.components.v1 as components
+        components.html(cookie_html, height=0)
