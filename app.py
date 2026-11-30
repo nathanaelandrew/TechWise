@@ -65,7 +65,7 @@ QUICK_STARTS = ["Gaming PC under ₱40K", "Laptop for coding", "Best GPU for my 
 ss = st.session_state
 ss.setdefault("page", "landing")
 ss.setdefault("chat_id", None)
-ss.setdefault("messages", [])        # [{"role": "user"|"assistant", "content": str, "build": dict|None, "error": bool}]
+ss.setdefault("messages", [])
 ss.setdefault("decoder_term", "GPU")
 ss.setdefault("category", None)
 
@@ -96,7 +96,60 @@ def _retry_last() -> None:
         ss.retrying = True
 
 
-# render: build card
+# render: sources & build card
+def render_sources(sources: list[dict]) -> None:
+    if not sources:
+        return
+    src_rows = []
+    for s in sources:
+        if s.get("direct_url"):
+            pills = (
+                f'<a href="{s["direct_url"]}" target="_blank" rel="noopener noreferrer" '
+                f'style="font-size:11px;color:#EDEDEF;text-decoration:none;background:#1E1E23;'
+                f'border:1px solid rgba(255,255,255,.18);padding:3px 8px;border-radius:6px">'
+                f'{html_lib.escape(s.get("direct_label", "Open source"))} ↗</a>'
+            )
+        else:
+            stores_map = s.get("stores", {})
+            store_pills = []
+            for store_name, fallback_key in (("Bermor", "bermor"), ("DynaQuest", "dynaquest"), ("DataBlitz", "datablitz")):
+                hit = stores_map.get(store_name)
+                if hit:
+                    is_best = store_name == s.get("live_store")
+                    pill_style = (
+                        f"font-size:11px;color:#09090B;font-weight:600;text-decoration:none;"
+                        f"background:{ui.ACCENT};padding:3px 8px;border-radius:6px"
+                        if is_best else
+                        "font-size:11px;color:#EDEDEF;text-decoration:none;background:#1E1E23;"
+                        "border:1px solid rgba(255,255,255,.18);padding:3px 8px;border-radius:6px"
+                    )
+                    store_pills.append(
+                        f'<a href="{hit["url"]}" target="_blank" rel="noopener noreferrer" '
+                        f'title="{html_lib.escape(hit.get("title", ""), quote=True)}" '
+                        f'style="{pill_style}">{store_name} ₱{hit["price"]:,} ↗</a>'
+                    )
+                else:
+                    store_pills.append(
+                        f'<a href="{s[fallback_key]}" target="_blank" rel="noopener noreferrer" '
+                        f'style="font-size:11px;color:#8B8B94;text-decoration:none;background:#1E1E23;'
+                        f'border:1px solid rgba(255,255,255,.08);padding:3px 8px;border-radius:6px">{store_name} ↗</a>'
+                    )
+            pills = "".join(store_pills)
+
+        src_rows.append(
+            f'<div class="tw-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'
+            f'<div><span class="tw-k" style="margin-right:8px">{html_lib.escape(s["key"])}</span>'
+            f'<span style="color:#EDEDEF">{html_lib.escape(s["name"])}</span></div>'
+            f'<div style="display:flex;gap:6px;flex-wrap:wrap">{pills}</div></div>'
+        )
+    html(f"""
+<div class="tw-surf" style="padding:16px;margin-top:12px">
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+<b style="font-size:13px">Sources &amp; live price check</b>
+<span style="font-size:11px;color:#8B8B94">Green = live in-stock PH price · direct product &amp; web links</span>
+</div>{"".join(src_rows)}</div>""")
+
+
 def render_build(build: dict) -> None:
     accent_rgb = ui.RGB
     total = sum(p[3] for p in build["parts"])
@@ -139,45 +192,7 @@ def render_build(build: dict) -> None:
 <div class="tw-surf" style="padding:16px"><b style="font-size:13px">Upgrade path</b><div style="margin-top:8px">{ups}</div></div>
 </div>""")
 
-    if sources := build.get("sources"):
-        src_rows = []
-        for s in sources:
-            stores_map = s.get("stores", {})
-            store_pills = []
-            for store_name, fallback_key in (("Bermor", "bermor"), ("DynaQuest", "dynaquest"), ("DataBlitz", "datablitz")):
-                hit = stores_map.get(store_name)
-                if hit:
-                    is_best = store_name == s.get("live_store")
-                    pill_style = (
-                        f"font-size:11px;color:#09090B;font-weight:600;text-decoration:none;"
-                        f"background:{ui.ACCENT};padding:3px 8px;border-radius:6px"
-                        if is_best else
-                        "font-size:11px;color:#EDEDEF;text-decoration:none;background:#1E1E23;"
-                        "border:1px solid rgba(255,255,255,.18);padding:3px 8px;border-radius:6px"
-                    )
-                    store_pills.append(
-                        f'<a href="{hit["url"]}" target="_blank" rel="noopener noreferrer" '
-                        f'title="{html_lib.escape(hit.get("title", ""), quote=True)}" '
-                        f'style="{pill_style}">{store_name} ₱{hit["price"]:,} ↗</a>'
-                    )
-                else:
-                    store_pills.append(
-                        f'<a href="{s[fallback_key]}" target="_blank" rel="noopener noreferrer" '
-                        f'style="font-size:11px;color:#8B8B94;text-decoration:none;background:#1E1E23;'
-                        f'border:1px solid rgba(255,255,255,.08);padding:3px 8px;border-radius:6px">{store_name} ↗</a>'
-                    )
-            src_rows.append(
-                f'<div class="tw-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'
-                f'<div><span class="tw-k" style="margin-right:8px">{s["key"]}</span>'
-                f'<span style="color:#EDEDEF">{html_lib.escape(s["name"])}</span></div>'
-                f'<div style="display:flex;gap:6px;flex-wrap:wrap">{"".join(store_pills)}</div></div>'
-            )
-        html(f"""
-<div class="tw-surf" style="padding:16px;margin-top:12px">
-<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
-<b style="font-size:13px">Sources &amp; live price check</b>
-<span style="font-size:11px;color:#8B8B94">Green = lowest live in-stock PH price · direct product links</span>
-</div>{"".join(src_rows)}</div>""")
+    render_sources(build.get("sources", []))
 
     has_periph = any(p[0] in ("MON", "GEAR") for p in build["parts"])
     st.write("Want me to adjust any component or tweak the budget?" if has_periph
@@ -359,7 +374,7 @@ def decoder_panel() -> None:
 
 def chat() -> None:
     sidebar()
-    title = next((m["build"]["title"] for m in ss.messages if m.get("build")), ss.category or "New chat")
+    title = next((m["build"]["title"] for m in ss.messages if m.get("build") and "title" in m["build"]), ss.category or "New chat")
     h_l, h_r = st.columns([3, 1])
     h_l.markdown(f'<div style="font-size:15px;color:#C9C9CF;font-weight:500">{title}</div>', unsafe_allow_html=True)
     h_r.toggle("Beginner mode", value=True, key="beginner")
@@ -374,6 +389,11 @@ def chat() -> None:
         for idx, m in enumerate(ss.messages):
             with st.chat_message(m["role"], avatar=None if m["role"] == "user" else ":material/memory:"):
                 st.markdown(m["content"])
+                if b := m.get("build"):
+                    if "_sources_only" in b:
+                        render_sources(b["_sources_only"])
+                    else:
+                        render_build(b)
                 is_retryable = (
                     m.get("error")
                     or m.get("can_retry")
@@ -398,7 +418,7 @@ def chat() -> None:
                 history = []
                 for m in ss.messages:
                     txt = m["content"]
-                    if m.get("build"):
+                    if m.get("build") and "parts" in m["build"]:
                         parts_str = ", ".join(f"{k}: {p}" for k, p, _, _ in m["build"]["parts"])
                         txt += f"\n[Previous recommended PC parts: {parts_str}]"
                     history.append({"role": m["role"], "content": txt})
@@ -412,20 +432,21 @@ def chat() -> None:
                     )
                 slot.empty()
 
+            build_payload = reply.get("build") or ({"_sources_only": reply["sources"]} if reply.get("sources") else None)
             db.add_message(
                 ss.chat_id,
                 "assistant",
                 reply["content"],
-                build=reply.get("build"),
+                build=build_payload,
                 is_error=reply.get("error", False) or reply.get("can_retry", False),
             )
-            if reply.get("build") and reply["build"].get("title"):
-                db.update_conversation_title(ss.chat_id, reply["build"]["title"])
+            if build_payload and build_payload.get("title"):
+                db.update_conversation_title(ss.chat_id, build_payload["title"])
 
             ss.messages.append({
                 "role": "assistant",
                 "content": reply["content"],
-                "build": reply.get("build"),
+                "build": build_payload,
                 "error": reply.get("error", False),
                 "can_retry": reply.get("can_retry", False),
             })

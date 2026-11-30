@@ -1,5 +1,6 @@
 """Hybrid RAG engine: ChromaDB vector store + parallel cached PH Store / Tavily / DuckDuckGo search."""
 
+from urllib.parse import quote_plus, urlparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 import time
@@ -99,60 +100,82 @@ def query_rag(query: str, n_results: int = 3) -> str:
         return f"RAG lookup unavailable: {e}"
 
 
-def live_web_search(query: str, tavily_api_key: str | None = None) -> str:
-    """Runs PH store lookup and Tavily/DuckDuckGo in parallel with a 30-minute cache."""
-    cache_key = query.strip().lower()
-    now = time.time()
-    if cache_key in _SEARCH_CACHE:
-        ts, cached = _SEARCH_CACHE[cache_key]
-        if now - ts < _SEARCH_TTL:
-            return cached
-
+def live_web_search_with_sources(query: str, tavily_api_key: str | None = None) -> tuple[str, list[dict]]:
+    """Runs PH store lookup and Tavily/DuckDuckGo in parallel, returning (text_summary, structured_sources)."""
     api_key = tavily_api_key or os.getenv("TAVILY_API_KEY")
 
-    def _ph_stores() -> str | None:
+    def _ph_stores() -> tuple[str | None, list[dict]]:
         try:
             import price_fetcher as pf
             hits = pf.search_any_products(query, limit=4)
             if hits:
-                lines = [f"- **[{h['title']}]({h['url']})** — ₱{h['price']:,} ({h['store']})" for h in hits]
-                return "**Live PH Store Listings:**\n" + "\n".join(lines)
+                lines = [f"- {h['title']} — ₱{h['price']:,} ({h['store']})" for h in hits]
+                srcs = []
+                for h in hits[:5]:
+                    q = quote_plus(h["title"][:60])
+                    srcs.append({
+                        "key": "SHOP",
+                        "name": h["title"][:62] + ("…" if len(h["title"]) > 62 else ""),
+                        "live_store": h["store"],
+                        "stores": {h["store"]: h},
+                        "bermor": f"https://bermorzone.com.ph/?s={q}&post_type=product",
+                        "dynaquest": f"https://dynaquestpc.com/search?type=product&q={q}",
+                        "datablitz": f"https://ecommerce.datablitz.com.ph/search?type=product&q={q}",
+                    })
+                return "**Live PH Store Listings:**\n" + "\n".join(lines), srcs
         except Exception:
             pass
-        return None
+        return None, []
 
-    def _web_search(skip_ddg: bool = False) -> str | None:
+    def _web_search() -> tuple[str | None, list[dict]]:
+        raw_results = []
         if api_key:
             try:
                 from tavily import TavilyClient
                 client = TavilyClient(api_key=api_key)
                 resp = client.search(query=query, max_results=4, search_depth="basic")
-                results = resp.get("results", [])
-                if results:
-                    lines = [f"- **[{r.get('title', 'Source')}]({r.get('url', '')})**: {r.get('content', '')[:250]}" for r in results]
-                    return "**Web Results:**\n" + "\n".join(lines)
+                raw_results = [
+                    {"title": r.get("title", "Source"), "url": r.get("url", ""), "body": r.get("content", "")}
+                    for r in resp.get("results", []) if r.get("url")
+                ]
             except Exception:
                 pass
-        if skip_ddg:
-            return None
-        try:
-            from duckduckgo_search import DDGS
-            with DDGS(timeout=4) as ddgs:
-                results = list(ddgs.text(query, max_results=4))
-            if results:
-                lines = [f"- **[{r.get('title', 'Source')}]({r.get('href', '')})**: {r.get('body', '')[:250]}" for r in results]
-                return "**Web Results:**\n" + "\n".join(lines)
-        except Exception:
-            pass
-        return None
+        if not raw_results:
+            try:
+                from duckduckgo_search import DDGS
+                with DDGS(timeout=4) as ddgs:
+                    raw_results = [
+                        {"title": r.get("title", "Source"), "url": r.get("href", ""), "body": r.get("body", "")}
+                        for r in ddgs.text(query, max_results=4) if r.get("href")
+                    ]
+            except Exception:
+                pass
+        if raw_results:
+            lines = [f"- {r['title']} ({urlparse(r['url']).netloc}): {r['body'][:240]}" for r in raw_results]
+            srcs = [
+                {
+                    "key": "WEB",
+                    "name": r["title"][:62] + ("…" if len(r["title"]) > 62 else ""),
+                    "direct_url": r["url"],
+                    "direct_label": urlparse(r["url"]).netloc.removeprefix("www."),
+                }
+                for r in raw_results[:4]
+            ]
+            return "**Web Results:**\n" + "\n".join(lines), srcs
+        return None, []
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_store = pool.submit(_ph_stores)
-        f_web = pool.submit(_web_search, False if api_key else False)
-        store_res = f_store.result()
-        web_res = f_web.result()
-        sections = [s for s in (store_res, web_res) if s]
+        f_web = pool.submit(_web_search)
+        store_txt, store_srcs = f_store.result()
+        web_txt, web_srcs = f_web.result()
 
+    sections = [s for s in (store_txt, web_txt) if s]
+    combined_srcs = store_srcs + web_srcs
     out = "\n\n".join(sections) if sections else "No live search results found. Clarify that prices are estimates and may vary by store."
-    _SEARCH_CACHE[cache_key] = (now, out)
-    return out
+    return out, combined_srcs
+
+
+def live_web_search(query: str, tavily_api_key: str | None = None) -> str:
+    txt, _ = live_web_search_with_sources(query, tavily_api_key=tavily_api_key)
+    return txt
