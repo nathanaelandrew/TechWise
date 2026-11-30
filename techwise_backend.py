@@ -27,7 +27,7 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - `check_parts_compatibility`: Call this when a user asks about upgrading an existing PC, checking bottlenecks, or whether parts work together.
 - `search_tech_knowledge`: Call this to retrieve verified hardware explanations, VRAM/DDR/PSU guidelines, and buying advice from TechWise's RAG knowledge base.
 - `web_search_prices_and_gadgets`: Call this when recommending laptops, smartphones, tablets, peripherals, or checking current live Philippine prices (e.g., Shopee/Lazada/Datablitz/Bermor) and latest releases.
-- After 1–2 tool searches, synthesize a clear answer with clickable source links—do not repeat searches unnecessarily.
+- After 1–2 tool searches, synthesize a clear answer—do not repeat searches unnecessarily.
 
 3. Strict Guardrails & Constraints:
 - Do NOT invent specifications, benchmark figures, or exact store stock listings.
@@ -35,7 +35,8 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - Do NOT recommend incompatible PC components.
 - Do NOT carry out purchases or exhibit brand bias.
 - Do NOT give dangerous repair instructions (e.g., opening a PSU or handling live high voltage); advise seeing a certified technician.
-- ALWAYS cite clickable Markdown source links `[Source Title](url)` whenever you recommend laptops, phones, tablets, peripherals, or quote specs/prices returned by `web_search_prices_and_gadgets`.
+- Keep comparison Markdown tables compact (**maximum 4 columns**, e.g. `Model | Key Specs | Est. Price | Best For`) so they fit cleanly on screen.
+- Do NOT put `[Source](url)` links inside table cells or write a separate Sources list in text—the app automatically renders the **Sources & live price check** card right below your message whenever `web_search_prices_and_gadgets` or `build_pc_within_budget` is used.
 - Remind users that real-world performance varies by thermals, drivers, and background tasks.
 """
 
@@ -109,6 +110,7 @@ _DEAD_GROQ_MODELS: set[str] = set()
 def _clean_err(err: Exception | str) -> str:
     return re.sub(r"key=[^&\s'\"]+", "key=***", str(err))
 
+
 def _clean_markdown(text: str) -> str:
     """Strips stray code fences and raw HTML tags (like <ul><li> in tables) from LLM replies."""
     text = re.sub(r"```(?:markdown|text|md)?\n?|```", "", text)
@@ -131,8 +133,8 @@ def _get_secret(name: str) -> str | None:
     return os.getenv(name)
 
 
-def _execute_tool(fn_name: str, args: dict, tavily_key: str | None) -> tuple[str, dict | None]:
-    """Runs the requested Python tool and returns (result_string, optional_build_dict)."""
+def _execute_tool(fn_name: str, args: dict, tavily_key: str | None) -> tuple[str, dict | None, list[dict]]:
+    """Runs the requested Python tool and returns (result_string, optional_build_dict, optional_sources)."""
     if fn_name == "build_pc_within_budget":
         raw_b = re.sub(r"[^\d.]", "", str(args.get("budget_php") or 40000))
         budget_val = int(float(raw_b)) if raw_b else 40000
@@ -142,7 +144,7 @@ def _execute_tool(fn_name: str, args: dict, tavily_key: str | None) -> tuple[str
             resolution=str(args.get("resolution") or "1080p"),
             include_peripherals=bool(args.get("include_peripherals", False)),
         )
-        return json.dumps(build, ensure_ascii=False), build
+        return json.dumps(build, ensure_ascii=False), build, []
 
     if fn_name == "check_parts_compatibility":
         raw_psu = re.sub(r"[^\d.]", "", str(args.get("psu_wattage") or 0))
@@ -151,22 +153,28 @@ def _execute_tool(fn_name: str, args: dict, tavily_key: str | None) -> tuple[str
             gpu_query=str(args.get("gpu_query") or ""),
             psu_wattage=int(float(raw_psu)) if raw_psu else 0,
         )
-        return out, None
+        return out, None, []
 
     if fn_name == "search_tech_knowledge":
-        return rag.query_rag(str(args.get("query") or "")), None
+        return rag.query_rag(str(args.get("query") or "")), None, []
 
     if fn_name == "web_search_prices_and_gadgets":
-        return rag.live_web_search(str(args.get("query") or ""), tavily_api_key=tavily_key), None
+        txt, srcs = rag.live_web_search_with_sources(str(args.get("query") or ""), tavily_api_key=tavily_key)
+        return txt, None, srcs
 
-    return "Unknown tool.", None
+    return "Unknown tool.", None, []
 
 
 def _extract_budget(text: str) -> int | None:
-    if m := re.search(r"(\d+(?:\.\d+)?)\s*k\b", text, re.I):
-        return int(float(m.group(1)) * 1000)
+    # 1. Explicit currency / budget phrases first (e.g. "₱75,000", "budget of 60000")
     if m := re.search(r"(?:₱|php|pesos?\s*|budget\s*(?:of|is|:)?\s*)(\d{2,3}(?:,\d{3})+|\d{4,6})\b", text, re.I):
         return int(m.group(1).replace(",", ""))
+    # 2. Shorthand "k" values >= 10k so display resolutions like "2K", "4K", "8K" are never matched
+    for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*k\b", text, re.I):
+        val = float(m.group(1))
+        if val >= 10:
+            return int(val * 1000)
+    # 3. Plain 5-6 digit numbers >= 15,000 (skips Intel CPU names like 12400 / 14600)
     if m := re.search(r"\b(\d{2,3}(?:,\d{3})+|\d{5,6})\b", text):
         val = int(m.group(1).replace(",", ""))
         if val >= 15000:
@@ -226,9 +234,9 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
             return {"content": f"**Compatibility & Upgrade Check:**\n{compat_out}\n\n**Hardware Guidelines:**\n{rag_tips}{note}", "can_retry": True}
 
     tavily_key = _get_secret("TAVILY_API_KEY")
-    web_hits = rag.live_web_search(f"{user_text} Philippines price specs", tavily_api_key=tavily_key)
+    web_hits, web_srcs = rag.live_web_search_with_sources(f"{user_text} Philippines price specs", tavily_api_key=tavily_key)
     rag_tips = rag.query_rag(user_text, n_results=2)
-    return {"content": f"**Recommended Specs & Advice:**\n{rag_tips}\n\n{web_hits}{note}", "can_retry": True}
+    return {"content": f"**Recommended Specs & Advice:**\n{rag_tips}\n\n{web_hits}{note}", "sources": web_srcs, "can_retry": True}
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -326,6 +334,7 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
     ]
     func_decls = [t["function"] for t in TOOLS]
     generated_build = None
+    collected_sources: list[dict] = []
 
     for step in range(5):
         payload = {
@@ -347,7 +356,11 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
 
         cand_list = data.get("candidates", [])
         if not cand_list:
-            return {"content": "I couldn't generate a response for that prompt. Please try rephrasing.", "build": generated_build}
+            return {
+                "content": "I couldn't generate a response for that prompt. Please try rephrasing.",
+                "build": generated_build,
+                "sources": collected_sources[:8] if not generated_build else [],
+            }
 
         cand_content = cand_list[0].get("content", {})
         parts = cand_content.get("parts", [])
@@ -357,7 +370,11 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
             texts = [p["text"] for p in parts if "text" in p and not p.get("thought")]
             final_txt = _clean_markdown("\n".join(texts))
             print(f"[TechWise] Gemini ({active_model}) finished in {time.perf_counter() - t0:.2f}s (steps={step + 1})")
-            return {"content": final_txt or "How can I help with your tech setup?", "build": generated_build}
+            return {
+                "content": final_txt or "How can I help with your tech setup?",
+                "build": generated_build,
+                "sources": collected_sources[:8] if not generated_build else [],
+            }
 
         contents.append(cand_content)
         func_responses = []
@@ -365,15 +382,21 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
             fn_name = fc["name"]
             args = fc.get("args", {})
             t_tool = time.perf_counter()
-            tool_out, maybe_build = _execute_tool(fn_name, args, tavily_key)
+            tool_out, maybe_build, maybe_srcs = _execute_tool(fn_name, args, tavily_key)
             print(f"[TechWise] tool {fn_name} took {time.perf_counter() - t_tool:.2f}s")
             if maybe_build is not None:
                 generated_build = maybe_build
+            if maybe_srcs:
+                collected_sources.extend(maybe_srcs)
             func_responses.append({"functionResponse": {"name": fn_name, "response": {"result": tool_out}}})
 
         contents.append({"role": "user", "parts": func_responses})
 
-    return {"content": generated_build["intro"] if generated_build else "How can I help with your tech setup?", "build": generated_build}
+    return {
+        "content": generated_build["intro"] if generated_build else "How can I help with your tech setup?",
+        "build": generated_build,
+        "sources": collected_sources[:8] if not generated_build else [],
+    }
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -440,6 +463,7 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
 
     convo = [{"role": "system", "content": system_text}] + messages
     generated_build = None
+    collected_sources: list[dict] = []
 
     for step in range(5):
         if step == 4:
@@ -487,10 +511,12 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
                 results_txt = []
                 for fn_name, args in text_calls:
                     t_tool = time.perf_counter()
-                    tool_out, maybe_build = _execute_tool(fn_name, args, tavily_key)
+                    tool_out, maybe_build, maybe_srcs = _execute_tool(fn_name, args, tavily_key)
                     print(f"[TechWise] text-tool {fn_name} took {time.perf_counter() - t_tool:.2f}s")
                     if maybe_build is not None:
                         generated_build = maybe_build
+                    if maybe_srcs:
+                        collected_sources.extend(maybe_srcs)
                     results_txt.append(f"[Tool `{fn_name}` output]:\n{tool_out}")
                 convo.append({"role": "user", "content": "\n\n".join(results_txt) + "\nNow write the final helpful answer."})
                 continue
@@ -503,7 +529,11 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
                 else:
                     return _local_smart_fallback(messages, reason="Model returned empty tool text")
             print(f"[TechWise] Groq ({active_model}) finished in {time.perf_counter() - t0:.2f}s (steps={step + 1})")
-            return {"content": clean_txt, "build": generated_build}
+            return {
+                "content": clean_txt,
+                "build": generated_build,
+                "sources": collected_sources[:8] if not generated_build else [],
+            }
 
         convo.append({
             "role": "assistant",
@@ -517,13 +547,19 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
             except json.JSONDecodeError:
                 args = {}
             t_tool = time.perf_counter()
-            tool_out, maybe_build = _execute_tool(fn_name, args, tavily_key)
+            tool_out, maybe_build, maybe_srcs = _execute_tool(fn_name, args, tavily_key)
             print(f"[TechWise] tool {fn_name} took {time.perf_counter() - t_tool:.2f}s")
             if maybe_build is not None:
                 generated_build = maybe_build
+            if maybe_srcs:
+                collected_sources.extend(maybe_srcs)
             convo.append({"role": "tool", "tool_call_id": tc.id, "content": tool_out})
 
-    return {"content": generated_build["intro"] if generated_build else "How can I help with your tech setup?", "build": generated_build}
+    return {
+        "content": generated_build["intro"] if generated_build else "How can I help with your tech setup?",
+        "build": generated_build,
+        "sources": collected_sources[:8] if not generated_build else [],
+    }
 
 
 def get_techwise_reply(messages: list[dict], beginner_mode: bool = True, category: str | None = None) -> dict:
