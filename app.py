@@ -368,10 +368,14 @@ def chat() -> None:
         for idx, m in enumerate(ss.messages):
             with st.chat_message(m["role"], avatar=None if m["role"] == "user" else ":material/memory:"):
                 st.markdown(m["content"])
-                if m.get("build"):
-                    render_build(m["build"])
-                if m.get("error") and idx == len(ss.messages) - 1 and len(ss.messages) >= 2:
-                    st.button("↻ Retry", key=f"retry_{idx}", on_click=_retry_last)
+                is_retryable = (
+                    m.get("error")
+                    or m.get("can_retry")
+                    or "Cloud AI busy" in m.get("content", "")
+                    or "Local fallback active" in m.get("content", "")
+                )
+                if is_retryable and idx == len(ss.messages) - 1 and len(ss.messages) >= 2:
+                    st.button("↻ Retry", help="Re-run this prompt with Cloud AI", key=f"retry_{idx}", on_click=_retry_last)
 
         prompt = ss.pop("pending_prompt", None)
         if prompt:
@@ -407,7 +411,7 @@ def chat() -> None:
                 "assistant",
                 reply["content"],
                 build=reply.get("build"),
-                is_error=reply.get("error", False),
+                is_error=reply.get("error", False) or reply.get("can_retry", False),
             )
             if reply.get("build") and reply["build"].get("title"):
                 db.update_conversation_title(ss.chat_id, reply["build"]["title"])
@@ -417,6 +421,7 @@ def chat() -> None:
                 "content": reply["content"],
                 "build": reply.get("build"),
                 "error": reply.get("error", False),
+                "can_retry": reply.get("can_retry", False),
             })
             st.rerun()
 

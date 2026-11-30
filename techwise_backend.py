@@ -5,9 +5,9 @@ Uses ONLY free-tier models (Groq and Gemini Flash / Flash-Lite / Neon / Hydrogen
 import json
 import os
 import re
+import time
 import requests
 import streamlit as st
-import time
 from openai import APIStatusError, OpenAI
 
 import hardware_db as hw
@@ -19,9 +19,10 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - Tone: Friendly, patient, objective, and encouraging.
 - Communication Style: Clear and educational. Avoid gatekeeping or unnecessary technical elitism.
 - Keep answers concise, scannable, and bullet-focused so users get fast, clear guidance without walls of text.
+- NEVER wrap builds, specs, or lists inside Markdown code blocks (```) or 4-space indented text—always use normal Markdown headings and bullet points.
 
 2. Capabilities & Tools (ALWAYS use your tools when relevant):
-- `build_pc_within_budget`: Call this whenever the user asks for a desktop PC build or setup for a budget, OR when they ask to add a monitor/peripherals to a build. Set `include_peripherals=True` whenever they want a monitor, keyboard, mouse, headset, or full setup included in the budget. When you call this tool, the app automatically renders an interactive parts table, budget breakdown, compatibility check, and upgrade path below your message—so keep your text response as a helpful, concise explanation and DO NOT repeat a giant Markdown table in text!
+- `build_pc_within_budget`: Call this whenever the user asks for a desktop PC build or setup for a budget, OR when they ask to add a monitor/peripherals to a build. Set `include_peripherals=True` whenever they want a monitor, keyboard, mouse, headset, or full setup included in the budget. When you call this tool, the app automatically renders an interactive parts table, budget breakdown, compatibility check, and upgrade path below your message—so keep your text response as a helpful, concise explanation and DO NOT rewrite the full parts list, giant Markdown tables, or fake `#` links!
 - `check_parts_compatibility`: Call this when a user asks about upgrading an existing PC, checking bottlenecks, or whether parts work together.
 - `search_tech_knowledge`: Call this to retrieve verified hardware explanations, VRAM/DDR/PSU guidelines, and buying advice from TechWise's RAG knowledge base.
 - `web_search_prices_and_gadgets`: Call this when recommending laptops, smartphones, tablets, peripherals, or checking current live Philippine prices (e.g., Shopee/Lazada/Datablitz/Bermor) and latest releases.
@@ -122,27 +123,30 @@ def _get_secret(name: str) -> str | None:
 def _execute_tool(fn_name: str, args: dict, tavily_key: str | None) -> tuple[str, dict | None]:
     """Runs the requested Python tool and returns (result_string, optional_build_dict)."""
     if fn_name == "build_pc_within_budget":
+        raw_b = re.sub(r"[^\d.]", "", str(args.get("budget_php") or 40000))
+        budget_val = int(float(raw_b)) if raw_b else 40000
         build = hw.optimize_build(
-            budget_php=int(args.get("budget_php", 40000)),
-            use_case=args.get("use_case", "Gaming"),
-            resolution=args.get("resolution", "1080p"),
+            budget_php=budget_val,
+            use_case=str(args.get("use_case") or "Gaming"),
+            resolution=str(args.get("resolution") or "1080p"),
             include_peripherals=bool(args.get("include_peripherals", False)),
         )
         return json.dumps(build, ensure_ascii=False), build
 
     if fn_name == "check_parts_compatibility":
+        raw_psu = re.sub(r"[^\d.]", "", str(args.get("psu_wattage") or 0))
         out = hw.check_custom_parts(
-            cpu_query=args.get("cpu_query", ""),
-            gpu_query=args.get("gpu_query", ""),
-            psu_wattage=int(args.get("psu_wattage", 0)),
+            cpu_query=str(args.get("cpu_query") or ""),
+            gpu_query=str(args.get("gpu_query") or ""),
+            psu_wattage=int(float(raw_psu)) if raw_psu else 0,
         )
         return out, None
 
     if fn_name == "search_tech_knowledge":
-        return rag.query_rag(args.get("query", "")), None
+        return rag.query_rag(str(args.get("query") or "")), None
 
     if fn_name == "web_search_prices_and_gadgets":
-        return rag.live_web_search(args.get("query", ""), tavily_api_key=tavily_key), None
+        return rag.live_web_search(str(args.get("query") or ""), tavily_api_key=tavily_key), None
 
     return "Unknown tool.", None
 
@@ -150,8 +154,12 @@ def _execute_tool(fn_name: str, args: dict, tavily_key: str | None) -> tuple[str
 def _extract_budget(text: str) -> int | None:
     if m := re.search(r"(\d+(?:\.\d+)?)\s*k\b", text, re.I):
         return int(float(m.group(1)) * 1000)
-    if m := re.search(r"\b(\d{2,3}(?:,\d{3})+|\d{5,6})\b", text):
+    if m := re.search(r"(?:₱|php|pesos?\s*|budget\s*(?:of|is|:)?\s*)(\d{2,3}(?:,\d{3})+|\d{4,6})\b", text, re.I):
         return int(m.group(1).replace(",", ""))
+    if m := re.search(r"\b(\d{2,3}(?:,\d{3})+|\d{5,6})\b", text):
+        val = int(m.group(1).replace(",", ""))
+        if val >= 15000:
+            return val
     return None
 
 
@@ -171,7 +179,7 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
                     break
 
     wants_pc = any(k in low for k in ("pc", "build", "desktop", "rig", "system unit"))
-    not_pc = any(k in low for k in ("laptop", "phone", "smartphone", "tablet", "ipad", "fps", "valo", "genshin", "codm", "mlbb"))
+    not_pc = any(k in low for k in ("laptop", "phone", "smartphone", "tablet", "ipad", "fps", "valo", "genshin", "codm", "mlbb", " vs ", "compare"))
     if (wants_pc or (budget and not not_pc)) and not not_pc:
         use_parts = []
         if any(k in low for k in ("gam", "fps", "esport")):
@@ -190,7 +198,7 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
             include_peripherals=wants_periph,
         )
         rag_tips = rag.query_rag(user_text, n_results=2)
-        return {"content": f"{build['intro']}\n\n**Key Hardware Notes:**\n{rag_tips}{note}", "build": build}
+        return {"content": f"{build['intro']}\n\n**Key Hardware Notes:**\n{rag_tips}{note}", "build": build, "can_retry": True}
 
     if any(k in low for k in ("bottleneck", "compatib", "upgrade", "psu", "watt")):
         psu_match = re.search(r"(\d{3,4})\s*w\b", low)
@@ -200,12 +208,12 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
             psu_wattage=int(psu_match.group(1)) if psu_match else 0,
         )
         rag_tips = rag.query_rag(user_text, n_results=2)
-        return {"content": f"**Compatibility & Upgrade Check:**\n{compat_out}\n\n**Hardware Guidelines:**\n{rag_tips}{note}"}
+        return {"content": f"**Compatibility & Upgrade Check:**\n{compat_out}\n\n**Hardware Guidelines:**\n{rag_tips}{note}", "can_retry": True}
 
     tavily_key = _get_secret("TAVILY_API_KEY")
     web_hits = rag.live_web_search(f"{user_text} Philippines price specs", tavily_api_key=tavily_key)
     rag_tips = rag.query_rag(user_text, n_results=2)
-    return {"content": f"**Recommended Specs & Advice:**\n{rag_tips}\n\n{web_hits}{note}"}
+    return {"content": f"**Recommended Specs & Advice:**\n{rag_tips}\n\n{web_hits}{note}", "can_retry": True}
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -312,6 +320,8 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
         }
         if step < 4:
             payload["tools"] = [{"functionDeclarations": func_decls}]
+        else:
+            contents.append({"role": "user", "parts": [{"text": "Write your final helpful answer now based on the information gathered above."}]})
 
         data, active_model = _post_gemini_with_fallback(api_key, candidates, payload)
         candidates = [active_model] + [c for c in candidates if c != active_model]
@@ -326,8 +336,9 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
 
         if not calls:
             texts = [p["text"] for p in parts if "text" in p and not p.get("thought")]
+            final_txt = re.sub(r"```(?:markdown|text|md)?\n?|```", "", "\n".join(texts)).strip()
             print(f"[TechWise] Gemini ({active_model}) finished in {time.perf_counter() - t0:.2f}s (steps={step + 1})")
-            return {"content": "\n".join(texts).strip() or "How can I help with your tech setup?", "build": generated_build}
+            return {"content": final_txt or "How can I help with your tech setup?", "build": generated_build}
 
         contents.append(cand_content)
         func_responses = []
@@ -343,7 +354,7 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
 
         contents.append({"role": "user", "parts": func_responses})
 
-    return {"content": "I ran into too many lookup steps. Could you rephrase your question?", "build": generated_build}
+    return {"content": generated_build["intro"] if generated_build else "How can I help with your tech setup?", "build": generated_build}
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -370,8 +381,37 @@ def _fetch_groq_models(api_key: str) -> list[str]:
     return ordered or preferred
 
 
+def _parse_text_tool_calls(text: str) -> list[tuple[str, dict]]:
+    """Extracts (fn_name, args) if a model emits XML/JSON <tool_call> text instead of structured tool_calls."""
+    calls = []
+    for fn_match in re.finditer(r"<function=([\w]+)>(.*?)</function>", text, flags=re.S):
+        fn_name = fn_match.group(1).strip()
+        body = fn_match.group(2).strip()
+        args = {}
+        for p_match in re.finditer(r"<parameter=([\w]+)>(.*?)</parameter>", body, flags=re.S):
+            args[p_match.group(1).strip()] = p_match.group(2).strip()
+        if not args and body.startswith("{"):
+            try:
+                args = json.loads(body)
+            except json.JSONDecodeError:
+                pass
+        calls.append((fn_name, args))
+
+    if not calls:
+        for tc_match in re.finditer(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", text, flags=re.S):
+            try:
+                obj = json.loads(tc_match.group(1))
+                if "name" in obj:
+                    raw_args = obj.get("arguments", {})
+                    args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    calls.append((obj["name"], args))
+            except Exception:
+                pass
+    return calls
+
+
 def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: str | None) -> dict:
-    """Runs tool-calling loop using Groq's free tier with automatic model discovery & fallback."""
+    """Runs tool-calling loop using Groq's free tier with automatic model discovery, fallback, and XML tool parsing."""
     t0 = time.perf_counter()
     client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
     discovered = _fetch_groq_models(api_key)
@@ -383,6 +423,12 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
     generated_build = None
 
     for step in range(5):
+        if step == 4:
+            convo.append({
+                "role": "system",
+                "content": "You already have all tool results. Do NOT call any tools or output <tool_call> tags—write your final answer directly.",
+            })
+
         response = None
         last_err = None
         active_model = None
@@ -413,15 +459,44 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
             raise last_err or RuntimeError("No working Groq model found.")
 
         msg = response.choices[0].message
-        if not msg.tool_calls:
-            clean_txt = re.sub(r"<think>.*?</think>", "", msg.content or "", flags=re.S).strip()
-            print(f"[TechWise] Groq ({active_model}) finished in {time.perf_counter() - t0:.2f}s (steps={step + 1})")
-            return {"content": clean_txt or "How can I help with your tech setup?", "build": generated_build}
+        clean_txt = re.sub(r"<think>.*?</think>", "", msg.content or "", flags=re.S).strip()
 
-        convo.append(msg)
+        if not msg.tool_calls:
+            text_calls = _parse_text_tool_calls(clean_txt) if step < 4 else []
+            if text_calls:
+                convo.append({"role": "assistant", "content": clean_txt})
+                results_txt = []
+                for fn_name, args in text_calls:
+                    t_tool = time.perf_counter()
+                    tool_out, maybe_build = _execute_tool(fn_name, args, tavily_key)
+                    print(f"[TechWise] text-tool {fn_name} took {time.perf_counter() - t_tool:.2f}s")
+                    if maybe_build is not None:
+                        generated_build = maybe_build
+                    results_txt.append(f"[Tool `{fn_name}` output]:\n{tool_out}")
+                convo.append({"role": "user", "content": "\n\n".join(results_txt) + "\nNow write the final helpful answer."})
+                continue
+
+            clean_txt = re.sub(r"<tool_call>.*?</tool_call>|<function=.*?</function>", "", clean_txt, flags=re.S).strip()
+            clean_txt = re.sub(r"```(?:markdown|text|md)?\n?|```", "", clean_txt).strip()
+            if not clean_txt:
+                if generated_build:
+                    clean_txt = generated_build["intro"]
+                else:
+                    return _local_smart_fallback(messages, reason="Model returned empty tool text")
+            print(f"[TechWise] Groq ({active_model}) finished in {time.perf_counter() - t0:.2f}s (steps={step + 1})")
+            return {"content": clean_txt, "build": generated_build}
+
+        convo.append({
+            "role": "assistant",
+            "content": msg.content or "",
+            "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
+        })
         for tc in msg.tool_calls:
             fn_name = tc.function.name
-            args = json.loads(tc.function.arguments or "{}")
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+            except json.JSONDecodeError:
+                args = {}
             t_tool = time.perf_counter()
             tool_out, maybe_build = _execute_tool(fn_name, args, tavily_key)
             print(f"[TechWise] tool {fn_name} took {time.perf_counter() - t_tool:.2f}s")
@@ -429,7 +504,7 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
                 generated_build = maybe_build
             convo.append({"role": "tool", "tool_call_id": tc.id, "content": tool_out})
 
-    return {"content": "I ran into too many lookup steps. Could you rephrase your question?", "build": generated_build}
+    return {"content": generated_build["intro"] if generated_build else "How can I help with your tech setup?", "build": generated_build}
 
 
 def get_techwise_reply(messages: list[dict], beginner_mode: bool = True, category: str | None = None) -> dict:

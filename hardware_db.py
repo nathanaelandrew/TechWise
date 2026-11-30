@@ -22,8 +22,8 @@ CPUS = [
 ]
 
 GPUS = [
-    {"name": "Integrated Radeon Graphics (iGPU)", "tdp": 0, "length_mm": 0, "game": 25, "edit": 20, "vram": 0, "price": 0,
-     "why": "Built into the CPU — handles schoolwork, coding, and light esports"},
+    {"name": "Integrated Graphics (iGPU)", "tdp": 0, "length_mm": 0, "game": 25, "edit": 20, "vram": 0, "price": 0,
+     "why": "Uses the CPU's built-in graphics — handles schoolwork, coding, and light esports"},
     {"name": "AMD Radeon RX 6600 8GB", "tdp": 132, "length_mm": 200, "game": 68, "edit": 55, "vram": 8, "price": 12500,
      "why": "Best budget dedicated GPU for smooth 1080p gaming"},
     {"name": "NVIDIA RTX 4060 8GB", "tdp": 115, "length_mm": 240, "game": 78, "edit": 75, "vram": 8, "price": 18500,
