@@ -1,4 +1,5 @@
 import html as html_lib
+import re
 import streamlit as st
 import techwise_ui as ui
 import chat_db as db
@@ -64,10 +65,25 @@ QUICK_STARTS = ["Gaming PC under ₱40K", "Laptop for coding", "Best GPU for my 
 
 # state
 ss = st.session_state
-ss.setdefault("page", "landing")
-ss.setdefault("user_id", uuid.uuid4().hex[:12])
-ss.setdefault("chat_id", None)
-ss.setdefault("messages", [])
+if "user_id" not in ss:
+    uid = st.query_params.get("uid")
+    if not uid or not re.match(r"^[a-f0-9]{12}$", str(uid)):
+        uid = uuid.uuid4().hex[:12]
+        st.query_params["uid"] = uid
+    ss.user_id = uid
+
+if "page" not in ss:
+    cid = st.query_params.get("chat")
+    if cid and (saved_msgs := db.get_messages(str(cid), ss.user_id)):
+        ss.page = "chat"
+        ss.chat_id = str(cid)
+        ss.messages = saved_msgs
+    else:
+        st.query_params.pop("chat", None)
+        ss.page = "landing"
+        ss.chat_id = None
+        ss.messages = []
+
 ss.setdefault("decoder_term", "GPU")
 ss.setdefault("category", None)
 
@@ -78,6 +94,7 @@ def go_chat(first_prompt: str | None = None) -> None:
         ss.chat_id = None
         ss.messages = []
         ss.category = None
+        st.query_params.pop("chat", None)
         ss.pending_prompt = first_prompt
 
 
@@ -85,6 +102,7 @@ def new_chat() -> None:
     ss.chat_id = None
     ss.messages = []
     ss.category = None
+    st.query_params.pop("chat", None)
     ss.page = "chat"
 
 
@@ -302,6 +320,7 @@ def sidebar() -> None:
                 ss.chat_id = None
                 ss.messages = []
                 ss.pending_prompt = CATEGORY_PROMPTS[name]
+                st.query_params.pop("chat", None)
                 st.rerun()
 
         history = db.list_conversations(ss.user_id, limit=10)
@@ -318,6 +337,7 @@ def sidebar() -> None:
                     ss.messages = db.get_messages(conv["id"], ss.user_id)
                     ss.category = conv["category"]
                     ss.page = "chat"
+                    st.query_params["chat"] = conv["id"]
                     st.rerun()
                 if c_del.button("", icon=":material/delete:", help="Delete chat",
                                 use_container_width=True, key=f"del_{conv['id']}"):
@@ -328,7 +348,7 @@ def sidebar() -> None:
 
         html('<div class="tw-side-label">Navigate</div>')
         st.button("Home", icon=":material/home:", use_container_width=True,
-                  on_click=lambda: ss.update(page="landing"))
+          on_click=lambda: (ss.update(page="landing"), st.query_params.pop("chat", None)))
         st.write("")
         html("""<div class="tw-surf tw-note"><b>ⓘ Good to know</b><br>
 Prices are estimates, not guaranteed<br>No purchases are made in chat<br>Recommendations are unsponsored</div>""")
@@ -411,6 +431,7 @@ def chat() -> None:
             if not ss.chat_id:
                 initial_title = ss.category or (prompt[:36] + ("…" if len(prompt) > 36 else ""))
                 ss.chat_id = db.create_conversation(initial_title, ss.category, user_id=ss.user_id)
+                st.query_params["chat"] = ss.chat_id
             db.add_message(ss.chat_id, "user", prompt)
 
             ss.messages.append({"role": "user", "content": prompt})
