@@ -38,6 +38,8 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - Keep comparison Markdown tables compact (**maximum 4 columns**, e.g. `Model | Key Specs | Est. Price | Best For`) so they fit cleanly on screen.
 - Do NOT put `[Source](url)` links inside table cells or write a separate Sources list in text—the app automatically renders the **Sources & live price check** card right below your message whenever `web_search_prices_and_gadgets` or `build_pc_within_budget` is used.
 - Remind users that real-world performance varies by thermals, drivers, and background tasks.
+- ONLY recommend specific product models that actually appeared in your `web_search_prices_and_gadgets` tool results (unless the user explicitly asked about another brand), so your text matches the **Sources & live price check** card below your message.
+- Never use `~` (tilde) for approximate numbers in Markdown text; write `around` or `approx.` instead so text is never turned into strikethrough.
 
 4. Strict Topic Scope (Tech-Only Policy):
 - You ONLY answer questions related to technology, hardware, PCs, laptops, smartphones, tablets, monitors, peripherals, specs, compatibility, upgrades, bottlenecks, benchmarks, and software hardware requirements.
@@ -116,14 +118,33 @@ def _clean_err(err: Exception | str) -> str:
 
 
 def _clean_markdown(text: str) -> str:
-    """Strips stray code fences and raw HTML tags (like <ul><li> in tables) from LLM replies."""
+    """Strips stray code fences, HTML tags, and single-tilde strikethroughs from LLM replies."""
     text = re.sub(r"```(?:markdown|text|md)?\n?|```", "", text)
     text = re.sub(r"</li>\s*<li>", " · ", text, flags=re.I)
     text = re.sub(r"</?(?:ul|ol|li|p|div|span)\b[^>]*>", "", text, flags=re.I)
     text = re.sub(r"<br\s*/?>", " · ", text, flags=re.I)
     text = re.sub(r"</?(?:b|strong)>", "**", text, flags=re.I)
     text = re.sub(r"</?(?:i|em)>", "*", text, flags=re.I)
+    text = re.sub(r"(?<!~)~(?!~)\s*(?=[₱\d])", "approx. ", text)
     return text.strip()
+
+def _finalize_sources(sources: list[dict], reply_text: str, limit: int = 6) -> list[dict]:
+    """Deduplicates sources and prioritizes items actually mentioned in the AI's reply."""
+    seen = set()
+    unique = []
+    for s in sources:
+        uid = s.get("direct_url") or next(iter(s.get("stores", {}).values()), {}).get("url") or s["name"]
+        if uid not in seen:
+            seen.add(uid)
+            unique.append(s)
+
+    low_reply = reply_text.lower()
+    def _relevance(s: dict) -> int:
+        words = [w for w in re.findall(r"[a-z0-9]{3,}", s["name"].lower())
+                 if w not in ("black", "white", "gaming", "monitor", "laptop", "inch")]
+        return sum(1 for w in words[:4] if w in low_reply)
+
+    return sorted(unique, key=_relevance, reverse=True)[:limit]
 
 
 def _get_secret(name: str) -> str | None:
@@ -258,7 +279,11 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
     tavily_key = _get_secret("TAVILY_API_KEY")
     web_hits, web_srcs = rag.live_web_search_with_sources(f"{user_text} Philippines price specs", tavily_api_key=tavily_key)
     rag_tips = rag.query_rag(user_text, n_results=2)
-    return {"content": f"**Recommended Specs & Advice:**\n{rag_tips}\n\n{web_hits}{note}", "sources": web_srcs, "can_retry": True}
+    return {
+        "content": f"**Recommended Specs & Advice:**\n{rag_tips}\n\n{web_hits}{note}",
+        "sources": _finalize_sources(web_srcs, web_hits),
+        "can_retry": True,
+    }
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -417,7 +442,7 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
     return {
         "content": generated_build["intro"] if generated_build else "How can I help with your tech setup?",
         "build": generated_build,
-        "sources": collected_sources[:8] if not generated_build else [],
+        "sources": _finalize_sources(collected_sources, final_txt) if not generated_build else [],
     }
 
 
@@ -580,7 +605,7 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
     return {
         "content": generated_build["intro"] if generated_build else "How can I help with your tech setup?",
         "build": generated_build,
-        "sources": collected_sources[:8] if not generated_build else [],
+        "sources": _finalize_sources(collected_sources, clean_txt) if not generated_build else [],
     }
 
 
