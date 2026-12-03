@@ -36,10 +36,10 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - Do NOT carry out purchases or exhibit brand bias.
 - Do NOT give dangerous repair instructions (e.g., opening a PSU or handling live high voltage); advise seeing a certified technician.
 - Keep comparison Markdown tables compact (**maximum 4 columns**, e.g. `Model | Key Specs | Est. Price | Best For`) so they fit cleanly on screen.
-- Do NOT put `[Source](url)` links inside table cells or write a separate Sources list in text—the app automatically renders the **Sources & live price check** card right below your message whenever `web_search_prices_and_gadgets` or `build_pc_within_budget` is used.
-- Remind users that real-world performance varies by thermals, drivers, and background tasks.
 - ONLY recommend specific product models that actually appeared in your `web_search_prices_and_gadgets` tool results (unless the user explicitly asked about another brand), so your text matches the **Sources & live price check** card below your message.
+- Do NOT put `[Source](url)` links inside table cells or write a separate Sources list in text—the app automatically renders the **Sources & live price check** card right below your message whenever `web_search_prices_and_gadgets` or `build_pc_within_budget` is used.
 - Never use `~` (tilde) for approximate numbers in Markdown text; write `around` or `approx.` instead so text is never turned into strikethrough.
+- Remind users that real-world performance varies by thermals, drivers, and background tasks.
 
 4. Strict Topic Scope & Long-Term Memory:
 - Friendly greetings ("hi", "hello", "hey", "thanks") are fine—respond warmly and ask how you can help with their tech setup.
@@ -130,6 +130,7 @@ def _clean_markdown(text: str) -> str:
     text = re.sub(r"(?<!~)~(?!~)\s*(?=[₱\d])", "approx. ", text)
     return text.strip()
 
+
 def _finalize_sources(sources: list[dict], reply_text: str, limit: int = 6) -> list[dict]:
     """Deduplicates sources and prioritizes items actually mentioned in the AI's reply."""
     seen = set()
@@ -193,15 +194,12 @@ def _execute_tool(fn_name: str, args: dict, tavily_key: str | None) -> tuple[str
 
 
 def _extract_budget(text: str) -> int | None:
-    # 1. Explicit currency / budget phrases first (e.g. "₱75,000", "budget of 60000")
     if m := re.search(r"(?:₱|php|pesos?\s*|budget\s*(?:of|is|:)?\s*)(\d{2,3}(?:,\d{3})+|\d{4,6})\b", text, re.I):
         return int(m.group(1).replace(",", ""))
-    # 2. Shorthand "k" values >= 10k so display resolutions like "2K", "4K", "8K" are never matched
     for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*k\b", text, re.I):
         val = float(m.group(1))
         if val >= 10:
             return int(val * 1000)
-    # 3. Plain 5-6 digit numbers >= 15,000 (skips Intel CPU names like 12400 / 14600)
     if m := re.search(r"\b(\d{2,3}(?:,\d{3})+|\d{5,6})\b", text):
         val = int(m.group(1).replace(",", ""))
         if val >= 15000:
@@ -335,7 +333,7 @@ def _fetch_free_gemini_models(api_key: str) -> list[str]:
 def _get_gemini_candidates(api_key: str) -> list[str]:
     """Returns real, free-tier Gemini models in priority order."""
     discovered = _fetch_free_gemini_models(api_key)
-    preferred = ["gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-4-hydrogen"]
+    preferred = ["gemini-3.8-flash", "gemini-4-neon", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-4-hydrogen"]
 
     ordered = []
     cached = st.session_state.get("_gemini_model")
@@ -421,7 +419,7 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
             return {
                 "content": "I couldn't generate a response for that prompt. Please try rephrasing.",
                 "build": generated_build,
-                "sources": collected_sources[:8] if not generated_build else [],
+                "sources": _finalize_sources(collected_sources, "") if not generated_build else [],
             }
 
         cand_content = cand_list[0].get("content", {})
@@ -435,7 +433,7 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
             return {
                 "content": final_txt or "How can I help with your tech setup?",
                 "build": generated_build,
-                "sources": collected_sources[:8] if not generated_build else [],
+                "sources": _finalize_sources(collected_sources, final_txt) if not generated_build else [],
             }
 
         contents.append(cand_content)
@@ -457,7 +455,7 @@ def _run_gemini(api_key: str, system_text: str, messages: list[dict], tavily_key
     return {
         "content": generated_build["intro"] if generated_build else "How can I help with your tech setup?",
         "build": generated_build,
-        "sources": _finalize_sources(collected_sources, final_txt) if not generated_build else [],
+        "sources": _finalize_sources(collected_sources, "") if not generated_build else [],
     }
 
 
@@ -594,7 +592,7 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
             return {
                 "content": clean_txt,
                 "build": generated_build,
-                "sources": collected_sources[:8] if not generated_build else [],
+                "sources": _finalize_sources(collected_sources, clean_txt) if not generated_build else [],
             }
 
         convo.append({
@@ -620,30 +618,56 @@ def _run_groq(api_key: str, system_text: str, messages: list[dict], tavily_key: 
     return {
         "content": generated_build["intro"] if generated_build else "How can I help with your tech setup?",
         "build": generated_build,
-        "sources": _finalize_sources(collected_sources, clean_txt) if not generated_build else [],
+        "sources": _finalize_sources(collected_sources, "") if not generated_build else [],
     }
 
 
-def get_techwise_reply(messages: list[dict], beginner_mode: bool = True, category: str | None = None) -> dict:
+def _prepare_memory(messages: list[dict], user_context: str = "") -> tuple[str, list[dict]]:
+    """Keeps the last 10 turns verbatim and summarizes older turns + past chats into memory."""
+    memory_blocks = []
+    if len(messages) > 10:
+        older = messages[:-10]
+        summary_lines = [
+            f"- {m['role']}: {m['content'][:160].replace(chr(10), ' ')}"
+            for m in older
+        ]
+        memory_blocks.append("[Earlier in this conversation:]\n" + "\n".join(summary_lines[-12:]))
+        recent = messages[-10:]
+    else:
+        recent = messages
+
+    if user_context:
+        memory_blocks.append(f"[User's past chats (use only if relevant to 'my setup' / earlier context):]\n{user_context}")
+
+    return ("\n\n" + "\n\n".join(memory_blocks)) if memory_blocks else "", recent
+
+
+def get_techwise_reply(
+    messages: list[dict],
+    beginner_mode: bool = True,
+    category: str | None = None,
+    user_context: str = "",
+) -> dict:
     mode_note = (
         "\n[UI Setting: Beginner mode is ON — explain technical terms simply using plain analogies.]"
         if beginner_mode
         else "\n[UI Setting: Beginner mode is OFF — user is comfortable with technical specs and metrics.]"
     )
     cat_note = f"\n[Selected sidebar category: {category}]" if category else ""
-    system_text = SYSTEM_PROMPT + mode_note + cat_note
+    mem_note, window_msgs = _prepare_memory(messages, user_context)
+    system_text = SYSTEM_PROMPT + mode_note + cat_note + mem_note
     tavily_key = _get_secret("TAVILY_API_KEY")
 
     errors = []
     if key := _get_secret("GROQ_API_KEY"):
         try:
-            return _run_groq(key, system_text, messages, tavily_key)
+            return _run_groq(key, system_text, window_msgs, tavily_key)
         except Exception as e:
             errors.append(f"Groq: {_clean_err(e)}")
 
     if key := _get_secret("GEMINI_API_KEY"):
         try:
-            return _run_gemini(key, system_text, messages, tavily_key)
+            return _run_gemini(key, system_text, window_msgs, tavily_key)
         except Exception as e:
             errors.append(f"Gemini: {_clean_err(e)}")
 
