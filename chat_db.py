@@ -132,3 +132,33 @@ def get_messages(conv_id: str, user_id: str) -> list[dict]:
 def delete_conversation(conv_id: str, user_id: str) -> None:
     with closing(_connect()) as conn, conn:
         conn.execute("DELETE FROM conversations WHERE id = ? AND user_id = ?", (conv_id, user_id))
+
+def get_user_context_summary(user_id: str, exclude_conv_id: str | None = None, limit: int = 3) -> str:
+    """Builds a brief summary of the user's past chats/builds for long-term context."""
+    with closing(_connect()) as conn, conn:
+        rows = conn.execute(
+            """SELECT id, title, category FROM conversations
+               WHERE user_id = ? AND (? IS NULL OR id != ?)
+               ORDER BY updated_at DESC LIMIT ?""",
+            (user_id, exclude_conv_id, exclude_conv_id, limit),
+        ).fetchall()
+
+        notes = []
+        for r in rows:
+            msgs = conn.execute(
+                "SELECT role, content, build_json FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 4",
+                (r["id"],),
+            ).fetchall()
+            build_info = ""
+            last_user = ""
+            for m in msgs:
+                if not build_info and m["build_json"]:
+                    b = json.loads(m["build_json"])
+                    if "parts" in b:
+                        parts = ", ".join(f"{k}:{p}" for k, p, _, _ in b["parts"][:4])
+                        build_info = f" (Built: {parts})"
+                if not last_user and m["role"] == "user":
+                    last_user = m["content"][:80]
+            notes.append(f"- Past chat '{r['title']}': {last_user}{build_info}")
+
+    return "\n".join(notes)

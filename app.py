@@ -458,18 +458,26 @@ def chat() -> None:
                 with st.chat_message("assistant", avatar=":material/memory:"):
                     history = []
                     for m in ss.messages:
+                        if m.get("error") and not m.get("build"):
+                            continue
                         txt = m["content"]
-                        if m.get("build") and "parts" in m["build"]:
-                            parts_str = ", ".join(f"{k}: {p}" for k, p, _, _ in m["build"]["parts"])
-                            txt += f"\n[Previous recommended PC parts: {parts_str}]"
+                        if b := m.get("build"):
+                            if "parts" in b:
+                                parts_str = ", ".join(f"{k}: {p}" for k, p, _, _ in b["parts"])
+                                txt += f"\n[Recommended PC parts: {parts_str}]"
+                            elif "_sources_only" in b:
+                                items_str = ", ".join(s["name"] for s in b["_sources_only"][:5])
+                                txt += f"\n[Shown product sources: {items_str}]"
                         history.append({"role": m["role"], "content": txt})
 
+                    user_ctx = db.get_user_context_summary(ss.user_id, exclude_conv_id=ss.chat_id)
                     slot = st.empty()
                     with slot, st.spinner("Thinking again…" if is_retry else "Thinking…"):
                         reply = get_techwise_reply(
                             history,
                             beginner_mode=ss.get("beginner", True),
                             category=ss.get("category"),
+                            user_context=user_ctx,
                         )
                     slot.empty()
 

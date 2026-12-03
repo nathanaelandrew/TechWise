@@ -41,9 +41,11 @@ SYSTEM_PROMPT = """You are TechWise, an expert, approachable, and objective AI h
 - ONLY recommend specific product models that actually appeared in your `web_search_prices_and_gadgets` tool results (unless the user explicitly asked about another brand), so your text matches the **Sources & live price check** card below your message.
 - Never use `~` (tilde) for approximate numbers in Markdown text; write `around` or `approx.` instead so text is never turned into strikethrough.
 
-4. Strict Topic Scope (Tech-Only Policy):
-- You ONLY answer questions related to technology, hardware, PCs, laptops, smartphones, tablets, monitors, peripherals, specs, compatibility, upgrades, bottlenecks, benchmarks, and software hardware requirements.
-- If a user asks about anything unrelated to technology (e.g., cooking, essays, homework, politics, relationships, stories, or non-tech trivia), politely decline in 1–2 sentences and remind them that you are TechWise, an AI tech & hardware consultant. Do NOT answer off-topic prompts or call search tools for them.
+4. Strict Topic Scope & Long-Term Memory:
+- Friendly greetings ("hi", "hello", "hey", "thanks") are fine—respond warmly and ask how you can help with their tech setup.
+- Otherwise, ONLY answer questions related to technology, hardware, PCs, laptops, smartphones, tablets, monitors, peripherals, specs, compatibility, upgrades, benchmarks, and software hardware requirements.
+- If a user asks about anything unrelated to technology (e.g., water usage, cooking, essays, politics, relationships, or non-tech trivia), politely decline in 1–2 sentences and steer back to tech. Do NOT answer off-topic prompts or call search tools for them.
+- Maintain seamless long-term memory: recall budgets, preferences, games, and parts mentioned earlier in this chat (and in the user's past session context if they refer to "my setup" or "earlier").
 """
 
 TOOLS = [
@@ -210,9 +212,21 @@ def _extract_budget(text: str) -> int | None:
 def _local_smart_fallback(messages: list[dict], category: str | None = None, reason: str = "") -> dict:
     """Handles user prompts locally via Deterministic Builder + ChromaDB RAG + Live Web Search if cloud AI fails."""
     user_text = messages[-1]["content"]
-    low = user_text.lower()
+    low = user_text.lower().strip()
+    clean_low = low.strip("!?., ")
     budget = _extract_budget(user_text)
     note = f"\n\n*(Cloud AI busy — answered via local engine & live search. Details: `{reason[:120]}`)*" if reason else ""
+
+    if clean_low in ("hi", "hello", "hey", "yo", "sup", "good morning", "good afternoon", "good evening"):
+        return {
+            "content": "Hello! I'm **TechWise**, your AI hardware consultant. How can I help you today—looking for a PC build, laptop, smartphone, or advice on specs?",
+            "can_retry": True,
+        }
+    if clean_low in ("thanks", "thank you", "ty", "salamat", "ok", "okay", "got it", "nice"):
+        return {
+            "content": "You're welcome! Let me know if you want to tweak the budget, add peripherals, or compare another setup.",
+            "can_retry": True,
+        }
 
     tech_words = (
         "pc", "computer", "laptop", "notebook", "macbook", "phone", "smartphone", "iphone", "android",
@@ -224,7 +238,8 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
         "1080p", "1440p", "4k", "hz", "ips", "oled", "tdp", "budget", "₱", "php", "price", "build",
         "valo", "genshin", "codm", "mlbb", "android studio", "attack shark",
     )
-    is_followup = len(messages) > 1 and (len(low) < 40 or budget is not None)
+    followup_cues = ("yes", "no", "what about", "how about", "which one", "why", "compare", "tweak", "change", "add ", "remove ", "instead", "cheaper", "better")
+    is_followup = len(messages) > 1 and (budget is not None or any(c in low for c in followup_cues))
     if not is_followup and not any(w in low for w in tech_words):
         return {
             "content": ("I'm **TechWise**, your AI hardware and tech advisor—I can only help with PC setups, "
@@ -233,7 +248,7 @@ def _local_smart_fallback(messages: list[dict], category: str | None = None, rea
         }
 
     wants_periph = any(k in low for k in ("monitor", "peripheral", "keyboard", "mouse", "headset", "full set", "complete set"))
-    if budget is None and wants_periph and not any(k in low for k in ("phone", "laptop", "tablet")):
+    if budget is None and (wants_periph or is_followup) and not any(k in low for k in ("phone", "laptop", "tablet")):
         for m in reversed(messages[:-1]):
             if m["role"] == "user":
                 if prev_b := _extract_budget(m["content"]):
