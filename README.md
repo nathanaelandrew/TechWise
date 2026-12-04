@@ -3,12 +3,12 @@
 **An AI-powered hardware, gadget, and PC setup consultant built for students, gamers, professionals, and non-techy buyers in the Philippines.**
 
 🔗 **Live App:** [techwise.streamlit.app](https://techwise.streamlit.app)  
-📦 **Repository:** [github.com/nathanaelandrew/TechWise](https://github.com/nathanaelandrew/TechWise)
+📦 **Repository:** [github.com/trealcoseba/TechWise](https://github.com/trealcoseba/TechWise)
 
 ---
 
-## 👥 Project Team (CS365 — Group Veveco)
-* **Alcoseba, Lemuel Vincent V. III**
+## 👥 Project Team
+* **Alcoseba, Lemuel Vincent III V.**
 * **Densing, Lei Sheldon**
 * **Gaviola, Michael Lois Z.**
 * **Mendoza, Nathanael Andrew C.**
